@@ -1,0 +1,145 @@
+//! Settings file: %APPDATA%\Resobar\config.toml
+//!
+//! Created on first run. Edit it by hand (or via the bar's right-click menu →
+//! "Open config file"), then choose "Reload config".
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Icon size in logical pixels (32–72). Tiles are 14px larger.
+    pub icon_size: f32,
+    /// Corner roundness: 0.0 = square, 0.3 = rounded square, 0.5 = circle.
+    pub corner: f32,
+    /// Accent color (Start button, focus marker, top glow).
+    pub accent: String,
+    /// Bar background color.
+    pub bar_color: String,
+    /// Use a 24-hour clock.
+    pub clock_24h: bool,
+    /// Pinned apps, left to right.
+    pub pinned: Vec<Pinned>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Pinned {
+    /// Label shown in menus.
+    pub name: String,
+    /// The program's .exe. Used to match open windows and to pull the icon.
+    pub path: String,
+    /// What to run when clicked, if different from `path`
+    /// (a .lnk shortcut, or "shell:AppsFolder\<AppID>" for Store apps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    /// Command-line arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    /// Custom icon (SVG or PNG). Overrides the app's own icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Recolor the custom icon (handy for single-color SVGs like Simple Icons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            icon_size: 46.0,
+            corner: 0.3,
+            accent: "#F5A524".into(),
+            bar_color: "#0E121E".into(),
+            clock_24h: false,
+            pinned: vec![Pinned {
+                name: "File Explorer".into(),
+                path: r"C:\Windows\explorer.exe".into(),
+                launch: None,
+                args: None,
+                icon: None,
+                tint: None,
+            }],
+        }
+    }
+}
+
+pub fn dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Resobar")
+}
+
+pub fn path() -> PathBuf {
+    dir().join("config.toml")
+}
+
+const HEADER: &str = "\
+# Resobar settings.
+# After editing, right-click an empty spot on the bar and choose \"Reload config\".
+#
+# icon_size  : 32-72
+# corner     : 0.0 square, 0.3 rounded, 0.5 circle
+# colors     : \"#RRGGBB\"
+#
+# Each [[pinned]] app needs a name and a path to its .exe.
+# Optional: launch (shortcut or shell:AppsFolder\\AppID), args, icon (SVG/PNG), tint.
+
+";
+
+impl Config {
+    /// Loads the config, creating it on first run. `seed` provides pinned apps
+    /// for a brand-new config (imported from the Windows taskbar's pins).
+    pub fn load_or_create(seed: impl FnOnce() -> Vec<Pinned>) -> Config {
+        let p = path();
+        match std::fs::read_to_string(&p) {
+            Ok(text) => match toml::from_str::<Config>(&text) {
+                Ok(cfg) => cfg.clamped(),
+                Err(e) => {
+                    eprintln!("config.toml has an error, using defaults for now: {e}");
+                    Config::default()
+                }
+            },
+            Err(_) => {
+                let mut cfg = Config::default();
+                let seeded = seed();
+                if !seeded.is_empty() {
+                    cfg.pinned = seeded;
+                }
+                cfg.save();
+                cfg
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        let _ = std::fs::create_dir_all(dir());
+        if let Ok(body) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(path(), format!("{HEADER}{body}"));
+        }
+    }
+
+    fn clamped(mut self) -> Self {
+        self.icon_size = self.icon_size.clamp(32.0, 72.0);
+        self.corner = self.corner.clamp(0.0, 0.5);
+        self
+    }
+}
+
+/// Parses "#RRGGBB" or "#RRGGBBAA" into a Slint color.
+pub fn color(hex: &str, fallback: slint::Color) -> slint::Color {
+    let h = hex.trim().trim_start_matches('#');
+    let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    match h.len() {
+        6 => match (byte(0), byte(2), byte(4)) {
+            (Some(r), Some(g), Some(b)) => slint::Color::from_rgb_u8(r, g, b),
+            _ => fallback,
+        },
+        8 => match (byte(0), byte(2), byte(4), byte(6)) {
+            (Some(r), Some(g), Some(b), Some(a)) => slint::Color::from_argb_u8(a, r, g, b),
+            _ => fallback,
+        },
+        _ => fallback,
+    }
+}
