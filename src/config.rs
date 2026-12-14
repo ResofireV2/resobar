@@ -56,6 +56,10 @@ pub struct Pinned {
     /// Recolor the custom icon (handy for single-color SVGs like Simple Icons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<String>,
+    /// The app's AppUserModelID, which tells apart apps that share one
+    /// program, like web apps (PWAs) that run inside a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
 }
 
 impl Default for Config {
@@ -79,6 +83,7 @@ impl Default for Config {
                 args: None,
                 icon: None,
                 tint: None,
+                app_id: None,
             }],
         }
     }

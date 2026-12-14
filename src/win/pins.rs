@@ -17,8 +17,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IShellItem2, IShellLinkW, SHCreateItemFromIDList, ShellLink, SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_NORMALDISPLAY,
+    IShellItem2, IShellLinkW, SHCreateItemFromIDList, SHCreateItemFromParsingName, ShellLink,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
 
 use crate::config::Pinned;
@@ -196,13 +196,17 @@ fn pin_from_pidl(pidl: &[u8]) -> Option<Pinned> {
 
         // A shortcut file (in User Pinned\TaskBar or the Start menu).
         if parsing.to_lowercase().ends_with(".lnk") {
-            return Some(match resolve_shortcut(&parsing).filter(|t| is_exe(t)) {
+            let mut p = match resolve_shortcut(&parsing).filter(|t| is_exe(t)) {
                 Some(exe) => pin(name, exe, Some(parsing)),
                 None if name.eq_ignore_ascii_case("File Explorer") => {
                     pin(name, EXPLORER.into(), Some(parsing))
                 }
                 None => pin(name, parsing.clone(), None),
-            });
+            };
+            // Web apps (PWAs) point at the browser's .exe; their app ID is what
+            // sets them apart from the browser itself.
+            p.app_id = aumid.filter(|a| !a.is_empty());
+            return Some(p);
         }
 
         // An entry from the Start menu's app list (Store apps, and many desktop apps).
@@ -211,11 +215,13 @@ fn pin_from_pidl(pidl: &[u8]) -> Option<Pinned> {
             if id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
                 return Some(pin(name, EXPLORER.into(), Some(launch)));
             }
-            return Some(match target.filter(|t| is_exe(t)) {
+            let mut p = match target.filter(|t| is_exe(t)) {
                 Some(exe) => pin(name, exe, Some(launch)),
-                // Store app: no .exe of its own to match on (week 2 adds that).
+                // Store app: no .exe of its own to match on.
                 None => pin(name, launch, None),
-            });
+            };
+            p.app_id = Some(id);
+            return Some(p);
         }
 
         // A plain program file.
@@ -231,6 +237,7 @@ fn pin(name: String, path: String, launch: Option<String>) -> Pinned {
         args: None,
         icon: None,
         tint: None,
+        app_id: None,
     }
 }
 
@@ -245,6 +252,15 @@ unsafe fn take_string(p: *mut u16) -> String {
     let s = PCWSTR(p).to_string().unwrap_or_default();
     CoTaskMemFree(Some(p as *const _));
     s
+}
+
+/// The AppUserModelID stored in a shortcut, if it has one.
+pub fn shortcut_app_id(lnk: &str) -> Option<String> {
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
+        let id = take_string(item.GetString(&PKEY_AppUserModel_ID).ok()?.0);
+        (!id.is_empty()).then_some(id)
+    }
 }
 
 pub fn resolve_shortcut(lnk: &str) -> Option<String> {

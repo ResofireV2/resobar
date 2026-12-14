@@ -119,6 +119,8 @@ struct App {
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
     catalog_loaded: Cell<bool>,
+    /// "shell:appsfolder\<id>" (lower-case) for every installed app.
+    catalog_keys: RefCell<std::collections::HashSet<String>>,
     /// Apps pinned to the Windows Start menu (None until read, or if reading failed).
     start_pins: RefCell<Option<Vec<StartPin>>>,
     /// Catalog indices currently shown in the launcher's pinned grid / results / All apps.
@@ -210,6 +212,7 @@ pub fn main() {
         }),
         catalog: RefCell::new(Vec::new()),
         catalog_loaded: Cell::new(false),
+        catalog_keys: RefCell::new(Default::default()),
         start_pins: RefCell::new(None),
         shown_pinned: RefCell::new(Vec::new()),
         shown_results: RefCell::new(Vec::new()),
@@ -397,6 +400,7 @@ impl App {
         let height = bar_height(&self.state.borrow().cfg);
         shell::become_appbar(HWND(bar as *mut _), height);
 
+        self.fill_missing_app_ids();
         let model = self.state.borrow().model.clone();
         self.bar.set_apps(ModelRc::from(model));
         self.refresh();
@@ -683,11 +687,12 @@ impl App {
                 pinned_windows[i].push(w.hwnd);
                 continue;
             }
-            // Store apps share a host process, so group them by app ID instead.
+            // Group by app ID where it identifies a real app: Store apps share a
+            // host process, and web apps (PWAs) share their browser's program.
             let hosted =
                 w.exe.ends_with(r"\applicationframehost.exe") || w.exe.contains(r"\windowsapps\");
-            let key = match (&app_key, hosted) {
-                (Some(k), true) => k.clone(),
+            let key = match &app_key {
+                Some(k) if hosted || self.catalog_keys.borrow().contains(k) => k.clone(),
                 _ => w.exe.clone(),
             };
             if !groups.contains_key(&key) {
@@ -856,6 +861,7 @@ impl App {
                             catalog_index_for(&c, &entry.name, None, &entry.key)
                                 .map(|i| c[i].launch.clone())
                         };
+                        let app_id = launch.as_deref().and_then(app_id_of_launch);
                         a.pin_to_taskbar(Pinned {
                             name: entry.name.clone(),
                             path: entry.key.clone(),
@@ -863,6 +869,7 @@ impl App {
                             args: None,
                             icon: None,
                             tint: None,
+                            app_id,
                         });
                     }
                     UNPIN => {
@@ -995,6 +1002,28 @@ impl App {
         }
     }
 
+    /// Pins saved by older versions don't know their app ID; look it up once
+    /// (from the shortcut or Start-menu entry) and save it.
+    fn fill_missing_app_ids(&self) {
+        let mut st = self.state.borrow_mut();
+        let mut changed = false;
+        for p in st.cfg.pinned.iter_mut().filter(|p| p.app_id.is_none()) {
+            let source = p.launch.clone().unwrap_or_else(|| p.path.clone());
+            let id = if source.to_lowercase().ends_with(".lnk") {
+                pins::shortcut_app_id(&source)
+            } else {
+                app_id_of_launch(&source)
+            };
+            if id.is_some() {
+                p.app_id = id;
+                changed = true;
+            }
+        }
+        if changed {
+            st.cfg.save();
+        }
+    }
+
     fn pin_to_taskbar(&self, p: Pinned) {
         let mut st = self.state.borrow_mut();
         if !st
@@ -1034,6 +1063,12 @@ impl App {
             })
             .collect();
         self.catalog_loaded.set(true);
+        *self.catalog_keys.borrow_mut() = self
+            .catalog
+            .borrow()
+            .iter()
+            .map(|c| c.launch.to_lowercase())
+            .collect();
         self.launcher.set_loading(false);
         self.all.set_loading(false);
         // Unpinned Store apps on the bar can now get proper names.
@@ -1186,6 +1221,7 @@ impl App {
                         args: None,
                         icon: None,
                         tint: None,
+                        app_id: app_id_of_launch(&launch),
                     }),
                     UNPIN_T => {
                         if let Some(i) = taskbar_idx {
@@ -1910,6 +1946,8 @@ struct PinId {
     family: Option<String>,
     /// Install folder of the pinned .exe.
     dir: Option<String>,
+    /// The pin's own app ID (lower-case), when it has one.
+    app_id: Option<String>,
 }
 
 impl PinId {
@@ -1931,29 +1969,50 @@ impl PinId {
             keys,
             family,
             dir: install_dir(&path),
+            app_id: p.app_id.as_deref().map(str::to_lowercase),
         }
     }
 }
 
-/// Which pinned app a window belongs to. Tries, in order: the exact program or
-/// app ID; the same Store package; then the same install folder (launchers like
-/// Ubisoft Connect or Amazon Games start one program that opens a window from
-/// another).
+/// Which pinned app a window belongs to. Tries, in order:
+///
+/// 1. the same app ID (how web apps / PWAs are told apart from their browser);
+/// 2. the exact program or Start-menu entry;
+/// 3. the same Store package;
+/// 4. the same install folder (launchers like Ubisoft Connect or Amazon Games
+///    start one program that opens a window from another).
+///
+/// A pin with its own app ID never claims, by program or folder, a window that
+/// reports a different app ID: that's what keeps a PWA's pin from lighting up
+/// for the browser, and the browser's pin from lighting up for the PWA.
 fn match_pin(
     pins: &[PinId],
     exe: &str,
     app_key: Option<&str>,
     aumid: Option<&str>,
 ) -> Option<usize> {
-    if let Some(i) = pins.iter().position(|p| {
-        p.keys
+    let window_id = aumid.map(str::to_lowercase);
+    if let Some(id) = &window_id {
+        if let Some(i) = pins
             .iter()
-            .any(|k| k == exe || Some(k.as_str()) == app_key)
+            .position(|p| p.app_id.as_deref() == Some(id.as_str()))
+        {
+            return Some(i);
+        }
+    }
+    let compatible = |p: &PinId| match (&p.app_id, &window_id) {
+        (Some(pin_id), Some(win_id)) => pin_id == win_id,
+        _ => true,
+    };
+    if let Some(i) = pins.iter().position(|p| {
+        compatible(p)
+            && p.keys
+                .iter()
+                .any(|k| k == exe || Some(k.as_str()) == app_key)
     }) {
         return Some(i);
     }
-    let family = aumid
-        .map(str::to_lowercase)
+    let family = window_id
         .as_deref()
         .and_then(package_family)
         .or_else(|| package_family(exe));
@@ -1966,16 +2025,28 @@ fn match_pin(
         }
     }
     let dir = install_dir(exe)?;
-    pins.iter().position(|p| match &p.dir {
-        Some(pd) => {
-            let inside = dir == *pd
-                || (dir.starts_with(&format!("{pd}\\"))
-                    && dir[pd.len()..].matches('\\').count() <= 3);
-            // Games installed under a store's own folder are separate apps.
-            inside && !dir.contains("\\steamapps\\")
-        }
-        None => false,
+    pins.iter().position(|p| {
+        compatible(p)
+            && match &p.dir {
+                Some(pd) => {
+                    let inside = dir == *pd
+                        || (dir.starts_with(&format!("{pd}\\"))
+                            && dir[pd.len()..].matches('\\').count() <= 3);
+                    // Games installed under a store's own folder are separate apps.
+                    inside && !dir.contains("\\steamapps\\")
+                }
+                None => false,
+            }
     })
+}
+
+/// "Microsoft.GamingApp_8wekyb3d8bbwe!App" from "shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!App".
+fn app_id_of_launch(launch: &str) -> Option<String> {
+    let lower = launch.to_lowercase();
+    lower
+        .starts_with("shell:appsfolder\\")
+        .then(|| launch["shell:appsfolder\\".len()..].to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// "microsoft.gamingapp_8wekyb3d8bbwe" from an app ID
