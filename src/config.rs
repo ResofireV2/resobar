@@ -27,6 +27,8 @@ pub struct Config {
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
     pub windows_key: bool,
+    /// Host the system tray (false = leave tray icons to Windows).
+    pub system_tray: bool,
     /// Pinned apps, left to right.
     pub pinned: Vec<Pinned>,
     /// Apps pinned in the launcher (their "shell:AppsFolder\..." launch IDs).
@@ -68,6 +70,7 @@ impl Default for Config {
             bar_color: "#0E121E".into(),
             clock_24h: false,
             windows_key: true,
+            system_tray: true,
             launcher_pinned: None,
             pinned: vec![Pinned {
                 name: "File Explorer".into(),
@@ -97,6 +100,7 @@ const HEADER: &str = "\
 # After editing, right-click an empty spot on the bar and choose \"Reload config\".
 #
 # windows_key: true = the Windows key opens Resobar's launcher
+# system_tray: true = Resobar shows apps' tray icons (false = leave them to Windows)
 # Most of these are easier to change in the Appearance window
 # (right-click the bar, or Settings in the launcher).
 #

@@ -10,5 +10,6 @@ pub mod pins;
 pub mod popup;
 pub mod shell;
 pub mod startpins;
+pub mod tray;
 pub mod wallpaper;
 pub mod watchdog;

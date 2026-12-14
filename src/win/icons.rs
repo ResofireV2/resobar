@@ -133,6 +133,15 @@ fn from_image_list(list: i32, index: i32) -> Option<IconPixels> {
     }
 }
 
+/// Pixels of an icon handle (which may belong to another app; the handle is
+/// only read, not destroyed).
+///
+/// # Safety
+/// `icon` must be a valid icon handle.
+pub unsafe fn pixels_of(icon: HICON) -> Option<IconPixels> {
+    hicon_to_rgba(icon)
+}
+
 unsafe fn hicon_to_rgba(icon: HICON) -> Option<IconPixels> {
     let mut info = ICONINFO::default();
     GetIconInfo(icon, &mut info).ok()?;

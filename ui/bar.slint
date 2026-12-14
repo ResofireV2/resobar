@@ -135,6 +135,9 @@ export component Bar inherits Window {
     in property <int> net-state: 2;
     in property <float> volume: 0.5;
     in property <bool> muted;
+    // Apps in the system tray; the tray button only shows when there are any.
+    in property <int> tray-count;
+    in property <bool> tray-open;
 
     callback app-clicked(int);
     callback app-menu(int);
@@ -143,6 +146,7 @@ export component Bar inherits Window {
     callback net-clicked();
     callback volume-clicked();
     callback volume-scrolled(float);
+    callback tray-clicked();
 
     property <length> tile: icon-size + 14px;
     property <length> gap: 6px;
@@ -214,12 +218,49 @@ export component Bar inherits Window {
     Rectangle {
         x: root.width - self.width - 18px;
         y: 0;
-        width: 240px;
+        width: 300px;
         height: root.height;
 
         HorizontalLayout {
             alignment: end;
             spacing: 4px;
+
+            // System tray: only when something is in it.
+            if root.tray-count > 0: Rectangle {
+                y: (root.height - self.height) / 2;
+                width: 40px;
+                height: 40px;
+                border-radius: 11px;
+                background: root.tray-open ? root.accent.with-alpha(0.18) : (tta.has-hover ? #ffffff14 : transparent);
+                border-width: 1px;
+                border-color: root.tray-open ? root.accent.with-alpha(0.7) : #ffffff1a;
+                Path {
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M6 15l6-6 6 6";
+                    stroke: #C9D1E3;
+                    stroke-width: 2.2px;
+                    fill: transparent;
+                }
+                Rectangle {
+                    x: parent.width - 12px;
+                    y: -4px;
+                    width: Math.max(18px, badge.preferred-width + 10px);
+                    height: 18px;
+                    border-radius: 9px;
+                    background: root.accent;
+                    badge := Text {
+                        text: root.tray-count;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #1A1206;
+                    }
+                }
+                tta := TouchArea { mouse-cursor: pointer; clicked => { root.tray-clicked(); } }
+            }
+            Rectangle { width: 4px; }
 
             TrayButton {
                 y: (root.height - self.height) / 2;

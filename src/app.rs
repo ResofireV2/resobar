@@ -23,11 +23,12 @@ use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
-    apps, audio, catalog, colorpick, hotkey, icons, keyhook, network, pins, popup, shell,
+    apps, audio, catalog, colorpick, hotkey, icons, keyhook, network, pins, popup, shell, tray,
     wallpaper, watchdog,
 };
 use crate::{
-    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MenuItem, MenuWin, Swatch, VolumePopup,
+    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MenuItem, MenuWin, Swatch, TrayEntry,
+    TrayPopup, VolumePopup,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -90,6 +91,7 @@ enum Popup {
     AllApps,
     Menu,
     Volume,
+    Tray,
 }
 
 struct App {
@@ -99,12 +101,16 @@ struct App {
     menu: MenuWin,
     appearance: Appearance,
     volume: VolumePopup,
+    tray_popup: TrayPopup,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
     menu_hwnd: Cell<isize>,
     appearance_hwnd: Cell<isize>,
     volume_hwnd: Cell<isize>,
+    tray_hwnd: Cell<isize>,
+    /// Tray icon indices shown in the tray popup, in row order.
+    shown_tray: RefCell<Vec<usize>>,
     appearance_tab: Cell<i32>,
     /// Colors taken from the wallpaper (bar, accent), once worked out.
     wall_colors: Cell<Option<(slint::Color, slint::Color)>>,
@@ -171,6 +177,8 @@ pub fn main() {
         Appearance::new().unwrap_or_else(|e| fail(&format!("Couldn't create Appearance: {e}")));
     let volume = VolumePopup::new()
         .unwrap_or_else(|e| fail(&format!("Couldn't create the volume popup: {e}")));
+    let tray_popup =
+        TrayPopup::new().unwrap_or_else(|e| fail(&format!("Couldn't create the tray popup: {e}")));
 
     let app = Rc::new(App {
         bar,
@@ -179,12 +187,15 @@ pub fn main() {
         menu,
         appearance,
         volume,
+        tray_popup,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
         menu_hwnd: Cell::new(0),
         appearance_hwnd: Cell::new(0),
         volume_hwnd: Cell::new(0),
+        tray_hwnd: Cell::new(0),
+        shown_tray: RefCell::new(Vec::new()),
         appearance_tab: Cell::new(0),
         wall_colors: Cell::new(None),
         wall_stamp: RefCell::new(None),
@@ -221,6 +232,7 @@ pub fn main() {
         app.menu.window(),
         app.appearance.window(),
         app.volume.window(),
+        app.tray_popup.window(),
     ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
@@ -232,6 +244,7 @@ pub fn main() {
     let _ = app.menu.show();
     let _ = app.appearance.show();
     let _ = app.volume.show();
+    let _ = app.tray_popup.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -257,18 +270,22 @@ pub fn main() {
                     native(a.menu.window())?,
                     native(a.appearance.window())?,
                     native(a.volume.window())?,
+                    native(a.tray_popup.window())?,
                 ))
             });
             match handles.flatten() {
-                Some((bar, launcher, all, menu, appearance, volume)) => {
+                Some((bar, launcher, all, menu, appearance, volume, tray_popup)) => {
                     started.set(true);
                     with_app(|a| {
                         a.appearance_hwnd.set(appearance);
                         a.volume_hwnd.set(volume);
+                        a.tray_hwnd.set(tray_popup);
                         let _ = a.appearance.hide();
                         let _ = a.volume.hide();
-                        popup::prepare(appearance, (0x2A, 0x30, 0x42));
-                        popup::prepare(volume, (0x2A, 0x30, 0x42));
+                        let _ = a.tray_popup.hide();
+                        for h in [appearance, volume, tray_popup] {
+                            popup::prepare(h, (0x2A, 0x30, 0x42));
+                        }
                         a.start(bar, launcher, all, menu);
                     });
                 }
@@ -290,7 +307,10 @@ pub fn main() {
             app.timers.borrow_mut().clear();
         }
     });
+    // Hand the tray back first, so apps re-adding icons reach Windows' tray.
+    tray::stop();
     restore();
+    tray::broadcast_taskbar_created();
 }
 
 fn with_app_ret<T>(f: impl FnOnce(&Rc<App>) -> T) -> Option<T> {
@@ -445,6 +465,16 @@ impl App {
         self.poll_volume();
 
         // Wallpaper colors: check for a new wallpaper now and then.
+        // System tray.
+        if self.state.borrow().cfg.system_tray && tray::start(on_tray_change) {
+            let keep = Timer::default();
+            keep.start(TimerMode::Repeated, Duration::from_secs(2), || {
+                tray::keep_on_top();
+                tray::prune();
+            });
+            timers.push(keep);
+        }
+
         let wall = Timer::default();
         wall.start(TimerMode::Repeated, Duration::from_secs(8), || {
             with_app(|a| a.check_wallpaper())
@@ -504,6 +534,8 @@ impl App {
         self.appearance.set_panel(panel);
         self.volume.set_accent(accent);
         self.volume.set_panel(panel);
+        self.tray_popup.set_accent(accent);
+        self.tray_popup.set_panel(panel);
     }
 
     fn wire_callbacks(self: &Rc<Self>) {
@@ -595,6 +627,7 @@ impl App {
 
         self.wire_appearance();
         self.wire_volume();
+        self.wire_tray();
 
         // Menu
         self.menu.on_chosen(|id| {
@@ -629,6 +662,7 @@ impl App {
             self.menu_hwnd.get(),
             self.appearance_hwnd.get(),
             self.volume_hwnd.get(),
+            self.tray_hwnd.get(),
         ];
 
         let mut guard = self.state.borrow_mut();
@@ -1389,6 +1423,8 @@ impl App {
         let _ = self.launcher.hide();
         let _ = self.all.hide();
         let _ = self.volume.hide();
+        let _ = self.tray_popup.hide();
+        self.bar.set_tray_open(false);
         self.visible.borrow_mut().clear();
         self.bar.set_launcher_open(false);
     }
@@ -1418,6 +1454,7 @@ impl App {
             self.all_hwnd.get(),
             self.menu_hwnd.get(),
             self.volume_hwnd.get(),
+            self.tray_hwnd.get(),
         ];
         if lost == self.menu_hwnd.get() && self.is_visible(Popup::Menu) {
             self.menu_action.borrow_mut().take();
@@ -1434,6 +1471,7 @@ impl App {
                         a.all_hwnd.get(),
                         a.menu_hwnd.get(),
                         a.volume_hwnd.get(),
+                        a.tray_hwnd.get(),
                     ];
                     if !ours.contains(&fg) {
                         a.hide_popups();
@@ -1768,6 +1806,115 @@ impl App {
                 })
             });
         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// System tray
+// ---------------------------------------------------------------------------
+
+fn on_tray_change() {
+    with_app(|a| a.update_tray());
+}
+
+impl App {
+    fn wire_tray(self: &Rc<Self>) {
+        self.bar.on_tray_clicked(|| {
+            with_app(|a| {
+                if a.is_visible(Popup::Tray) {
+                    a.hide_popups();
+                } else {
+                    a.open_tray();
+                }
+            })
+        });
+        let click = |i: i32, kind: fn() -> tray::Click| {
+            with_app(|a| {
+                let idx = a.shown_tray.borrow().get(i as usize).copied();
+                // Close our list first so the app's own window or menu comes to the front.
+                a.hide_popups();
+                if let Some(idx) = idx {
+                    tray::click(idx, kind());
+                }
+            })
+        };
+        self.tray_popup
+            .on_left(move |i| click(i, || tray::Click::Left));
+        self.tray_popup
+            .on_double(move |i| click(i, || tray::Click::Double));
+        self.tray_popup
+            .on_right(move |i| click(i, || tray::Click::Right));
+        self.tray_popup.on_dismiss(|| with_app(|a| a.hide_popups()));
+    }
+
+    /// Icons changed: update the button's count and the open list.
+    fn update_tray(&self) {
+        let count = tray::visible().len();
+        self.bar.set_tray_count(count as i32);
+        if self.is_visible(Popup::Tray) {
+            if count == 0 {
+                self.hide_popups();
+            } else {
+                self.fill_tray();
+            }
+        }
+    }
+
+    /// Fills the list; returns how many rows it has.
+    fn fill_tray(&self) -> usize {
+        let icons = tray::visible();
+        let entries: Vec<TrayEntry> = icons
+            .iter()
+            .map(|(_, tip, image, exe)| {
+                let mut lines = tip.lines().map(str::trim).filter(|l| !l.is_empty());
+                let name = lines
+                    .next()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.name_for(exe));
+                let detail = lines.next().unwrap_or("").to_string();
+                TrayEntry {
+                    letter: letter(&name),
+                    name: name.into(),
+                    detail: detail.into(),
+                    has_icon: image.is_some(),
+                    icon: image.clone().unwrap_or_default(),
+                }
+            })
+            .collect();
+        *self.shown_tray.borrow_mut() = icons.iter().map(|(i, ..)| *i).collect();
+        let n = entries.len();
+        self.tray_popup
+            .set_items(ModelRc::new(VecModel::from(entries)));
+        n
+    }
+
+    fn open_tray(self: &Rc<Self>) {
+        if self.tray_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        let n = self.fill_tray();
+        if n == 0 {
+            return;
+        }
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let rows = n.min(9) as f32;
+        let (w, h) = (
+            (320.0 * s) as i32,
+            ((20.0 + 30.0 + rows * 46.0 + 30.0 + 8.0) * s) as i32,
+        );
+        let (cx, _) = popup::cursor();
+        let x = (cx - w / 2)
+            .min(bar.right - w - (10.0 * s) as i32)
+            .max(bar.left + 10);
+        let y = bar.top - h - (10.0 * s) as i32;
+        popup::place(self.tray_hwnd.get(), x, y, w, h);
+        let _ = self.tray_popup.show();
+        popup::place(self.tray_hwnd.get(), x, y, w, h);
+        popup::focus(self.tray_hwnd.get());
+        self.set_visible(Popup::Tray, true);
+        self.bar.set_tray_open(true);
     }
 }
 

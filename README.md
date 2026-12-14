@@ -1,4 +1,4 @@
-# Resobar — v0.3 (stage 3a: appearance, network and volume)
+# Resobar — v0.4 (stage 3: tray, appearance, network and volume)
 
 A replacement for the Windows taskbar, built with Rust and Slint.
 
@@ -14,6 +14,7 @@ A replacement for the Windows taskbar, built with Rust and Slint.
 
 **The right side**
 
+- **System tray:** an up-arrow button with a count badge appears whenever apps are running in the tray (Steam, GOG Galaxy, Discord and others), and disappears when none are. Click it for the list. Click an app to open it, double-click it for the app's double-click action, or right-click it for the app's own menu (for example, to quit).
 - **Network:** shows whether you're online. A yellow mark means you're connected without internet, and a red slash means you're disconnected. Click it to open Windows' network settings.
 - **Volume:** the icon shows the current level. Scroll over it to change the volume, or click it for a slider with mute and a link to sound settings.
 - **Clock:** the time and date.
@@ -75,6 +76,7 @@ accent = "#F5A524"
 bar_color = "#0E121E"
 clock_24h = false
 windows_key = true      # the Windows key opens Resobar's launcher
+system_tray = true      # Resobar shows apps' tray icons
 
 [[pinned]]
 name = "Steam"
@@ -89,12 +91,10 @@ tint = "#72DE90"                          # optional recolor for single-color SV
 
 `path` is how the bar recognizes an app's windows, so it must point at the app's real .exe. Use `launch` if the app should start through a shortcut or a `shell:AppsFolder\<AppID>` link instead.
 
-## Known limits in v0.2
-
-These are planned for later stages:
+## Known limits and safety switches
 
 - The bar is on the **primary monitor only**. Taskbars on other monitors stay as Windows' own.
-- The **system tray** (apps running in the background) is stage 3b.
+- **System tray:** Resobar receives every app's tray icon and passes each message on to Windows' own (hidden) tray, so Windows always has the full set. When Resobar exits, Windows' tray carries on as if nothing happened. If an app's tray icon ever misbehaves, set `system_tray = false` in config.toml and restart Resobar.
 - **Choosing a custom icon per app** from inside Resobar is stage 4. For now, set `icon` in config.toml.
 - The **window list is checked 4 times a second**. Event hooks replace that polling later.
 - If the Windows key ever misbehaves, set `windows_key = false` in config.toml and restart Resobar. The Start button still opens the launcher.
@@ -109,11 +109,13 @@ ui/allapps.slint     the All apps grid
 ui/menu.slint        right-click menus
 ui/appearance.slint  the Appearance window
 ui/volume.slint      the volume popup
+ui/traypopup.slint   the system tray list
 ui/controls.slint    sliders, toggles, color dots
 ui/common.slint      shared pieces (app icons, search box)
 src/app.rs           startup, the bar, launcher, menus, shutdown
 src/config.rs        config.toml
 src/style.rs         start icons, shapes, palettes, wallpaper colors
+src/traydata.rs      decoding apps' tray icon messages (with tests)
 src/win/shell.rs     hiding/restoring the Windows taskbar, app-bar docking
 src/win/apps.rs      finding windows (incl. Store apps), launching, switching
 src/win/catalog.rs   the list of every installed app
@@ -127,5 +129,6 @@ src/win/audio.rs     speaker volume and mute
 src/win/network.rs   online / offline
 src/win/wallpaper.rs reading the desktop wallpaper
 src/win/colorpick.rs the Windows color picker
+src/win/tray.rs      hosting the system tray
 icons/               your Envelop, Narraloom and Gantry icons (use with `icon` + `tint`)
 ```

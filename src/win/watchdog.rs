@@ -15,6 +15,9 @@ pub fn run(bar_pid: u32, prev_state: u32) {
     }
     // Safe to run even after a clean exit: restoring twice changes nothing.
     super::shell::restore_windows_taskbar(prev_state);
+    // If the bar crashed while hosting the tray, have apps re-add their tray
+    // icons so they reach Windows' tray.
+    super::tray::broadcast_taskbar_created();
 }
 
 /// Starts the watchdog for the current process.

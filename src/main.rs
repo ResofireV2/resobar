@@ -6,6 +6,7 @@
 mod app;
 mod config;
 mod style;
+mod traydata;
 #[cfg(windows)]
 mod win;
 

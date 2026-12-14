@@ -1,0 +1,123 @@
+import { TrayEntry } from "common.slint";
+
+// Apps running in the system tray. Click = the app's normal click,
+// double-click = open, right-click = the app's own menu.
+export component TrayPopup inherits Window {
+    title: "Resobar Tray";
+    no-frame: true;
+    always-on-top: true;
+    width: 320px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <[TrayEntry]> items;
+    callback left(int);
+    callback double(int);
+    callback right(int);
+    callback dismiss();
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            alignment: start;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                height: 30px;
+                Text {
+                    text: "SYSTEM TRAY";
+                    font-size: 12px;
+                    font-weight: 600;
+                    letter-spacing: 1px;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.items.length + " running";
+                    font-size: 12px;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                }
+            }
+
+            Flickable {
+                height: Math.min(root.items.length, 9) * 46px;
+                content-height: root.items.length * 46px;
+                for item[i] in root.items: Rectangle {
+                    y: i * 46px;
+                    height: 44px;
+                    border-radius: 10px;
+                    background: ta.has-hover ? #ffffff12 : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 28px;
+                            if item.has-icon: Image {
+                                source: item.icon;
+                                width: 22px;
+                                height: 22px;
+                                image-fit: contain;
+                            }
+                            if !item.has-icon: Text {
+                                text: item.letter;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: #E8ECF5;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: item.name;
+                                font-size: 14px;
+                                font-weight: 500;
+                                color: #E8ECF5;
+                                overflow: elide;
+                            }
+                            if item.detail != "": Text {
+                                text: item.detail;
+                                font-size: 12px;
+                                color: #A4ADC2;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.left(i); }
+                        double-clicked => { root.double(i); }
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                                root.right(i);
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                height: 30px;
+                Text {
+                    text: "Click to open · right-click for the app's menu";
+                    font-size: 12px;
+                    color: #8B94AA;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

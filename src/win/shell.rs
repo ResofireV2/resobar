@@ -22,9 +22,10 @@ use windows::Win32::UI::Shell::{
     APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowLongPtrW, IsWindowVisible, RegisterWindowMessageW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    FindWindowExW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
+    RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_USER,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -39,8 +40,22 @@ fn hwnd_from(v: isize) -> HWND {
     HWND(v as *mut core::ffi::c_void)
 }
 
+/// Explorer's taskbar window. (Resobar's tray host uses the same window class,
+/// so skip any that belong to this process.)
 fn windows_taskbar() -> Option<HWND> {
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok() }
+    let me = std::process::id();
+    let mut after: Option<HWND> = None;
+    unsafe {
+        loop {
+            let h = FindWindowExW(None, after, w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != me {
+                return Some(h);
+            }
+            after = Some(h);
+        }
+    }
 }
 
 fn abd(hwnd: HWND) -> APPBARDATA {
