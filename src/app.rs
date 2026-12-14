@@ -533,21 +533,7 @@ impl App {
             st.last_fg = fg;
         }
 
-        // Which keys identify each pinned app: its .exe and/or its app ID.
-        let pin_keys: Vec<Vec<String>> = st
-            .cfg
-            .pinned
-            .iter()
-            .map(|p| {
-                let mut k = vec![p.path.to_lowercase()];
-                if let Some(l) = &p.launch {
-                    if l.to_lowercase().starts_with("shell:appsfolder") {
-                        k.push(l.to_lowercase());
-                    }
-                }
-                k
-            })
-            .collect();
+        let pin_ids: Vec<PinId> = st.cfg.pinned.iter().map(PinId::of).collect();
 
         let mut pinned_windows: Vec<Vec<isize>> = vec![Vec::new(); st.cfg.pinned.len()];
         let mut groups: HashMap<String, Vec<isize>> = HashMap::new();
@@ -557,10 +543,7 @@ impl App {
                 .aumid
                 .as_ref()
                 .map(|id| format!(r"shell:appsfolder\{}", id.to_lowercase()));
-            let hit = pin_keys.iter().position(|keys| {
-                keys.contains(&w.exe) || app_key.as_ref().map(|k| keys.contains(k)).unwrap_or(false)
-            });
-            if let Some(i) = hit {
+            if let Some(i) = match_pin(&pin_ids, &w.exe, app_key.as_deref(), w.aumid.as_deref()) {
                 pinned_windows[i].push(w.hwnd);
                 continue;
             }
@@ -638,10 +621,13 @@ impl App {
     /// A friendly name for a running app that isn't pinned.
     fn name_for(&self, key: &str) -> String {
         let catalog = self.catalog.borrow();
-        if let Some(c) = catalog
-            .iter()
-            .find(|c| c.launch.eq_ignore_ascii_case(key) || c.exe.as_deref() == Some(key))
-        {
+        if let Some(c) = catalog.iter().find(|c| c.launch.eq_ignore_ascii_case(key)) {
+            return c.name.clone();
+        }
+        // Only trust an .exe match if exactly one app uses that program
+        // (game launchers are shared by every game installed through them).
+        let mut by_exe = catalog.iter().filter(|c| c.exe.as_deref() == Some(key));
+        if let (Some(c), None) = (by_exe.next(), by_exe.next()) {
             return c.name.clone();
         }
         if key.starts_with("shell:") {
@@ -729,15 +715,11 @@ impl App {
                     NEW => launch_entry(&entry, cfg_entry.as_ref()),
                     CLOSE => entry.windows.iter().for_each(|w| apps::close(*w)),
                     PIN => {
-                        let launch = a
-                            .catalog
-                            .borrow()
-                            .iter()
-                            .find(|c| {
-                                c.launch.eq_ignore_ascii_case(&entry.key)
-                                    || c.exe.as_deref() == Some(entry.key.as_str())
-                            })
-                            .map(|c| c.launch.clone());
+                        let launch = {
+                            let c = a.catalog.borrow();
+                            catalog_index_for(&c, &entry.name, None, &entry.key)
+                                .map(|i| c[i].launch.clone())
+                        };
                         a.pin_to_taskbar(Pinned {
                             name: entry.name.clone(),
                             path: entry.key.clone(),
@@ -763,11 +745,13 @@ impl App {
         const OPEN_CONFIG: i32 = 10;
         const RELOAD: i32 = 11;
         const REIMPORT: i32 = 13;
+        const DIAG: i32 = 14;
         const EXIT: i32 = 12;
         let items = vec![
             item(OPEN_CONFIG, "Open config file"),
             item(RELOAD, "Reload config"),
             item(REIMPORT, "Re-import Windows taskbar pins"),
+            item(DIAG, "Save diagnostics"),
             separator(),
             danger(EXIT, "Exit and restore Windows taskbar"),
         ];
@@ -811,12 +795,59 @@ impl App {
                         a.refresh();
                     }
                 }
+                DIAG => a.save_diagnostics(),
                 EXIT => {
                     let _ = slint::quit_event_loop();
                 }
                 _ => {}
             })
         });
+    }
+
+    /// Writes what Resobar knows about pinned apps and open windows to
+    /// %APPDATA%\Resobar\diagnostics.log, then opens it.
+    fn save_diagnostics(&self) {
+        use std::fmt::Write;
+        let st = self.state.borrow();
+        let pin_ids: Vec<PinId> = st.cfg.pinned.iter().map(PinId::of).collect();
+        let mut out = format!(
+            "Resobar {} diagnostics, {}\n\nPINNED\n",
+            env!("CARGO_PKG_VERSION"),
+            chrono::Local::now()
+        );
+        for (p, id) in st.cfg.pinned.iter().zip(&pin_ids) {
+            let _ = writeln!(
+                out,
+                "{}\n    path:    {}\n    launch:  {}\n    package: {}\n    folder:  {}",
+                p.name,
+                p.path,
+                p.launch.as_deref().unwrap_or("-"),
+                id.family.as_deref().unwrap_or("-"),
+                id.dir.as_deref().unwrap_or("-")
+            );
+        }
+        let _ = writeln!(out, "\nOPEN WINDOWS");
+        for w in apps::list_windows(self.own.get()) {
+            let app_key = w
+                .aumid
+                .as_ref()
+                .map(|id| format!(r"shell:appsfolder\{}", id.to_lowercase()));
+            let hit = match_pin(&pin_ids, &w.exe, app_key.as_deref(), w.aumid.as_deref());
+            let _ = writeln!(
+                out,
+                "{}\n    exe:     {}\n    app id:  {}\n    matched: {}",
+                apps::window_title(w.hwnd),
+                w.exe,
+                w.aumid.as_deref().unwrap_or("-"),
+                hit.map(|i| st.cfg.pinned[i].name.as_str())
+                    .unwrap_or("(not pinned)")
+            );
+        }
+        let path = config::dir().join("diagnostics.log");
+        let _ = std::fs::create_dir_all(config::dir());
+        if std::fs::write(&path, out).is_ok() {
+            apps::launch("notepad.exe", Some(&format!("\"{}\"", path.display())));
+        }
     }
 
     fn pin_to_taskbar(&self, p: Pinned) {
@@ -885,23 +916,21 @@ impl App {
     fn launcher_pin_indices(&self) -> Vec<usize> {
         let st = self.state.borrow();
         let catalog = self.catalog.borrow();
-        let find = |launch: &str| {
-            catalog
-                .iter()
-                .position(|c| c.launch.eq_ignore_ascii_case(launch))
-        };
         match &st.cfg.launcher_pinned {
-            Some(list) => list.iter().filter_map(|l| find(l)).collect(),
+            Some(list) => list
+                .iter()
+                .filter_map(|l| {
+                    catalog
+                        .iter()
+                        .position(|c| c.launch.eq_ignore_ascii_case(l))
+                })
+                .collect(),
             None => {
                 let mut out = Vec::new();
                 for p in &st.cfg.pinned {
-                    let hit = p.launch.as_deref().and_then(find).or_else(|| {
-                        let path = p.path.to_lowercase();
-                        catalog
-                            .iter()
-                            .position(|c| c.exe.as_deref() == Some(path.as_str()))
-                    });
-                    if let Some(i) = hit {
+                    if let Some(i) =
+                        catalog_index_for(&catalog, &p.name, p.launch.as_deref(), &p.path)
+                    {
                         if !out.contains(&i) {
                             out.push(i);
                         }
@@ -935,17 +964,12 @@ impl App {
             (app.name.clone(), app.launch.clone(), app.exe.clone())
         };
         let in_launcher = self.launcher_pin_indices().contains(&idx);
+        // The taskbar pin (if any) that stands for this exact app.
         let taskbar_idx = {
             let st = self.state.borrow();
+            let catalog = self.catalog.borrow();
             st.cfg.pinned.iter().position(|p| {
-                p.launch
-                    .as_deref()
-                    .map(|l| l.eq_ignore_ascii_case(&launch))
-                    .unwrap_or(false)
-                    || exe
-                        .as_deref()
-                        .map(|e| p.path.eq_ignore_ascii_case(e))
-                        .unwrap_or(false)
+                catalog_index_for(&catalog, &p.name, p.launch.as_deref(), &p.path) == Some(idx)
             })
         };
         let items = vec![
@@ -1269,8 +1293,152 @@ impl App {
 }
 
 // ---------------------------------------------------------------------------
+// Matching windows to pinned apps
+// ---------------------------------------------------------------------------
+
+/// The ways a pinned app can be recognized.
+struct PinId {
+    /// Exact .exe path and/or "shell:appsfolder\<id>" (lower-case).
+    keys: Vec<String>,
+    /// Store package family, e.g. "microsoft.gamingapp_8wekyb3d8bbwe".
+    family: Option<String>,
+    /// Install folder of the pinned .exe.
+    dir: Option<String>,
+}
+
+impl PinId {
+    fn of(p: &Pinned) -> PinId {
+        let path = p.path.to_lowercase();
+        let launch = p.launch.as_deref().map(str::to_lowercase);
+        let mut keys = vec![path.clone()];
+        if let Some(l) = launch
+            .as_ref()
+            .filter(|l| l.starts_with("shell:appsfolder"))
+        {
+            keys.push(l.clone());
+        }
+        let family = launch
+            .as_deref()
+            .and_then(package_family)
+            .or_else(|| package_family(&path));
+        PinId {
+            keys,
+            family,
+            dir: install_dir(&path),
+        }
+    }
+}
+
+/// Which pinned app a window belongs to. Tries, in order: the exact program or
+/// app ID; the same Store package; then the same install folder (launchers like
+/// Ubisoft Connect or Amazon Games start one program that opens a window from
+/// another).
+fn match_pin(
+    pins: &[PinId],
+    exe: &str,
+    app_key: Option<&str>,
+    aumid: Option<&str>,
+) -> Option<usize> {
+    if let Some(i) = pins.iter().position(|p| {
+        p.keys
+            .iter()
+            .any(|k| k == exe || Some(k.as_str()) == app_key)
+    }) {
+        return Some(i);
+    }
+    let family = aumid
+        .map(str::to_lowercase)
+        .as_deref()
+        .and_then(package_family)
+        .or_else(|| package_family(exe));
+    if let Some(f) = family {
+        if let Some(i) = pins
+            .iter()
+            .position(|p| p.family.as_deref() == Some(f.as_str()))
+        {
+            return Some(i);
+        }
+    }
+    let dir = install_dir(exe)?;
+    pins.iter().position(|p| match &p.dir {
+        Some(pd) => {
+            let inside = dir == *pd
+                || (dir.starts_with(&format!("{pd}\\"))
+                    && dir[pd.len()..].matches('\\').count() <= 3);
+            // Games installed under a store's own folder are separate apps.
+            inside && !dir.contains("\\steamapps\\")
+        }
+        None => false,
+    })
+}
+
+/// "microsoft.gamingapp_8wekyb3d8bbwe" from an app ID
+/// ("...appsfolder\Microsoft.GamingApp_8wekyb3d8bbwe!App") or from a path inside
+/// "C:\Program Files\WindowsApps\Microsoft.GamingApp_<version>_x64__8wekyb3d8bbwe\...".
+fn package_family(s: &str) -> Option<String> {
+    let s = s.to_lowercase();
+    if let Some(bang) = s.find('!') {
+        let before = &s[..bang];
+        let fam = before.rsplit('\\').next().unwrap_or(before);
+        return fam.contains('_').then(|| fam.to_string());
+    }
+    let i = s.find("\\windowsapps\\")?;
+    let folder = s[i + "\\windowsapps\\".len()..].split('\\').next()?;
+    let name = folder.split('_').next()?;
+    let publisher = folder.rsplit("__").next()?;
+    (folder.contains("__") && !name.is_empty()).then(|| format!("{name}_{publisher}"))
+}
+
+/// The folder an .exe lives in, unless it's part of Windows itself (where
+/// unrelated programs sit side by side).
+fn install_dir(exe: &str) -> Option<String> {
+    let exe = exe.to_lowercase();
+    if !exe.ends_with(".exe") || exe.starts_with("c:\\windows\\") || exe.contains("\\windowsapps\\")
+    {
+        return None;
+    }
+    // Split on '\\' directly so this behaves the same everywhere.
+    exe.rsplit_once('\\').map(|(dir, _)| dir.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Finds the installed-app entry for a pinned app: same app ID first, then
+/// same name, then the same .exe, but only if no other app uses that .exe.
+fn catalog_index_for(
+    catalog: &[CatalogApp],
+    name: &str,
+    launch: Option<&str>,
+    path: &str,
+) -> Option<usize> {
+    let path = path.to_lowercase();
+    for key in [launch.unwrap_or(""), path.as_str()] {
+        if !key.is_empty() {
+            if let Some(i) = catalog
+                .iter()
+                .position(|c| c.launch.eq_ignore_ascii_case(key))
+            {
+                return Some(i);
+            }
+        }
+    }
+    if let Some(i) = catalog
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case(name.trim()))
+    {
+        return Some(i);
+    }
+    let mut by_exe = catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.exe.as_deref() == Some(path.as_str()));
+    match (by_exe.next(), by_exe.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
 
 fn item(id: i32, label: &str) -> MenuItem {
     MenuItem {

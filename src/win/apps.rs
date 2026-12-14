@@ -276,3 +276,10 @@ pub fn launch(target: &str, args: Option<&str>) {
 pub fn foreground_raw() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
+
+/// A window's title text.
+pub fn window_title(h: isize) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd(h), &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
