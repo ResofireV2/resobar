@@ -1,18 +1,24 @@
-# Resobar — v0.1 (week 1)
+# Resobar — v0.2 (stage 2: the launcher)
 
 A replacement for the Windows taskbar, built with Rust and Slint.
 
-This version is the bar itself:
+**The bar**
 
 - The bar docks to the bottom of your primary monitor and hides the Windows taskbar. It also reserves its strip of the screen, so maximized windows stop above it.
-- Pinned apps appear with their real icons. On first run, everything pinned to your Windows taskbar is imported automatically.
-- Open apps get a small marker under their icon, and the app you're using gets a longer one in the accent color. Running apps that aren't pinned show up after your pinned ones.
+- Your Windows taskbar pins are imported in the same order, with their real icons. This includes Store apps.
+- Open apps get a small marker under their icon, and the app you're using gets a longer one in the accent color. Store apps (Xbox, Microsoft Store and others) are recognized too. Running apps that aren't pinned show up after your pinned ones.
 - Clicking an icon launches the app if it's closed, switches to it if it's open, and minimizes it if it's already in front. Apps with several windows cycle through them.
 - Right-click an icon for: Open new window, Close window, and Pin or Unpin.
-- Right-click an empty spot on the bar for: Open config file, Reload config, and **Exit and restore Windows taskbar**.
-- There's a clock on the right.
+- Right-click an empty spot on the bar for the config options and **Exit and restore Windows taskbar**.
 - The bar gets out of the way of full-screen games and videos.
-- The Start button opens the Windows Start menu for now. The custom launcher comes in week 2.
+
+**The launcher**
+
+- Click the Start button, or tap the **Windows key**, to open the launcher. Windows-key shortcuts like Win+E and Win+Shift+S still work as usual.
+- Start typing to search every installed app, programs and Store apps alike. Use ↑/↓ to choose a result, Enter to launch it, and Esc to close the launcher.
+- The launcher shows your pinned apps until you type. At first these are the same as your taskbar pins. Right-click any app to pin it to, or unpin it from, the launcher or the taskbar.
+- **All apps** opens a big grid of every installed app, with a filter box.
+- Clicking anywhere else closes the launcher.
 
 ## Download
 
@@ -51,6 +57,7 @@ corner = 0.3            # 0.0 square, 0.3 rounded, 0.5 circle
 accent = "#F5A524"
 bar_color = "#0E121E"
 clock_24h = false
+windows_key = true      # the Windows key opens Resobar's launcher
 
 [[pinned]]
 name = "Steam"
@@ -65,28 +72,35 @@ tint = "#72DE90"                          # optional recolor for single-color SV
 
 `path` is how the bar recognizes an app's windows, so it must point at the app's real .exe. Use `launch` if the app should start through a shortcut or a `shell:AppsFolder\<AppID>` link instead.
 
-## Known limits in v0.1
+## Known limits in v0.2
 
-These are planned for the coming weeks:
+These are planned for later stages:
 
-- **Microsoft Store apps** (Xbox, Microsoft Store, Settings) run inside a shared host process, so their open windows all group under one "ApplicationFrameHost" button with a generic icon. Week 2 fixes this by grouping on each app's ID.
 - The bar is on the **primary monitor only**. Taskbars on other monitors stay as Windows' own.
-- **Right-click menus** are plain Windows menus for now. Styled ones come with the launcher.
+- **System tray, network, volume, and appearance settings** (shapes, colors, wallpaper matching) are stage 3.
+- **Choosing a custom icon per app** from inside Resobar is stage 4. For now, set `icon` in config.toml.
 - The **window list is checked 4 times a second**. Event hooks replace that polling later.
-- **System tray, network, volume, the launcher and appearance settings** are weeks 2–5.
+- If the Windows key ever misbehaves, set `windows_key = false` in config.toml and restart Resobar. The Start button still opens the launcher.
 
 ## Layout
 
 ```
-ui/bar.slint        the bar's look
-src/app.rs          startup, update loop, clicks, menus, shutdown
-src/config.rs       config.toml
-src/win/shell.rs    hiding/restoring the Windows taskbar, app-bar docking
-src/win/apps.rs     finding windows, launching, switching, closing
-src/win/icons.rs    pulling high-res icons out of .exe files
-src/win/pins.rs     importing your Windows taskbar pins on first run
-src/win/menu.rs     right-click menus
-src/win/hotkey.rs   Ctrl+Alt+Shift+T
-src/win/watchdog.rs crash safety net
-icons/             your Envelop, Narraloom and Gantry icons (use with `icon` + `tint`)
+ui/main.slint        exports everything below
+ui/bar.slint         the bar
+ui/launcher.slint    the Start launcher
+ui/allapps.slint     the All apps grid
+ui/menu.slint        right-click menus
+ui/common.slint      shared pieces (app icons, search box)
+src/app.rs           startup, the bar, launcher, menus, shutdown
+src/config.rs        config.toml
+src/win/shell.rs     hiding/restoring the Windows taskbar, app-bar docking
+src/win/apps.rs      finding windows (incl. Store apps), launching, switching
+src/win/catalog.rs   the list of every installed app
+src/win/icons.rs     high-res icons from apps and shortcuts
+src/win/pins.rs      importing your Windows taskbar pins
+src/win/popup.rs     placing popups, focus, click-away closing
+src/win/keyhook.rs   the Windows key
+src/win/hotkey.rs    Ctrl+Alt+Shift+T
+src/win/watchdog.rs  crash safety net
+icons/               your Envelop, Narraloom and Gantry icons (use with `icon` + `tint`)
 ```

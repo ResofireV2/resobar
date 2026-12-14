@@ -1,7 +1,9 @@
 pub mod apps;
+pub mod catalog;
 pub mod hotkey;
 pub mod icons;
-pub mod menu;
+pub mod keyhook;
 pub mod pins;
+pub mod popup;
 pub mod shell;
 pub mod watchdog;

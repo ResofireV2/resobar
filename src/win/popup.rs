@@ -1,0 +1,162 @@
+//! Plumbing for the launcher, All apps and menu windows: styling, placing them
+//! on screen, giving them keyboard focus, and closing them when you click
+//! somewhere else.
+
+use std::sync::OnceLock;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+    HWND_TOPMOST, SWP_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+};
+
+/// Called (on the UI thread) when one of our popups loses activation:
+/// (popup that lost it, window that gained it or 0).
+type Deactivated = fn(isize, isize);
+static ON_DEACTIVATE: OnceLock<Deactivated> = OnceLock::new();
+
+fn hwnd(v: isize) -> HWND {
+    HWND(v as *mut core::ffi::c_void)
+}
+
+pub fn set_deactivate_handler(f: Deactivated) {
+    let _ = ON_DEACTIVATE.set(f);
+}
+
+/// One-time setup: no taskbar/Alt+Tab entry, rounded corners with a subtle
+/// border (Windows 11), and click-away detection.
+pub fn prepare(h: isize, border: (u8, u8, u8)) {
+    unsafe {
+        let w = hwnd(h);
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            w,
+            GWL_EXSTYLE,
+            (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize),
+        );
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            w,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let colorref: u32 = border.0 as u32 | (border.1 as u32) << 8 | (border.2 as u32) << 16;
+        let _ = DwmSetWindowAttribute(
+            w,
+            DWMWA_BORDER_COLOR,
+            &colorref as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = SetWindowSubclass(w, Some(subclass_proc), 2, 0);
+    }
+}
+
+unsafe extern "system" fn subclass_proc(
+    h: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+        let (lost, gained) = (h.0 as isize, lparam.0);
+        if let Some(f) = ON_DEACTIVATE.get().copied() {
+            // Run after this message is done, not in the middle of it.
+            let _ = slint::invoke_from_event_loop(move || f(lost, gained));
+        }
+    }
+    DefSubclassProc(h, msg, wparam, lparam)
+}
+
+/// DPI scale of the primary monitor (via the bar window).
+pub fn scale(bar: isize) -> f32 {
+    unsafe { GetDpiForWindow(hwnd(bar)).max(96) as f32 / 96.0 }
+}
+
+pub fn window_rect(h: isize) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd(h), &mut r);
+    }
+    r
+}
+
+/// Usable area of the primary monitor (excludes the bar).
+pub fn work_area() -> RECT {
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(m, &mut info);
+        info.rcWork
+    }
+}
+
+pub fn monitor_area() -> RECT {
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(m, &mut info);
+        info.rcMonitor
+    }
+}
+
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// Moves and sizes a popup (physical pixels) and keeps it above everything.
+pub fn place(h: isize, x: i32, y: i32, w: i32, height: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), x, y, w, height, SWP_NOACTIVATE);
+    }
+}
+
+/// Gives a popup keyboard focus, even when another app is in front.
+/// Windows normally refuses that unless we just received input, so we briefly
+/// share input state with the current foreground app.
+pub fn focus(h: isize) {
+    unsafe {
+        let w = hwnd(h);
+        let fg = GetForegroundWindow();
+        let me = GetCurrentThreadId();
+        let other = if fg.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let attach = other != 0 && other != me;
+        if attach {
+            let _ = AttachThreadInput(me, other, true);
+        }
+        let _ = BringWindowToTop(w);
+        let _ = SetForegroundWindow(w);
+        let _ = SetActiveWindow(w);
+        let _ = SetFocus(Some(w));
+        if attach {
+            let _ = AttachThreadInput(me, other, false);
+        }
+    }
+}

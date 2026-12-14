@@ -1,0 +1,106 @@
+// Pieces shared by the launcher, All apps and menu windows.
+
+export struct LaunchItem {
+    name: string,
+    icon: image,
+    has-icon: bool,
+    letter: string,
+    selected: bool,
+}
+
+export struct MenuItem {
+    id: int,
+    label: string,
+    // "item", "header" (greyed title), "separator" or "danger" (red item)
+    kind: string,
+}
+
+export component AppIcon inherits Rectangle {
+    in property <LaunchItem> item;
+    in property <length> size: 48px;
+    in property <float> corner: 0.3;
+
+    width: size;
+    height: size;
+    border-radius: size * corner;
+    background: #ffffff0f;
+    border-width: 1px;
+    border-color: #ffffff14;
+
+    if item.has-icon: Image {
+        source: item.icon;
+        width: parent.width * 0.74;
+        height: parent.height * 0.74;
+        image-fit: contain;
+    }
+    if !item.has-icon: Text {
+        text: item.letter;
+        font-size: size * 0.42;
+        font-weight: 700;
+        color: #E8ECF5;
+    }
+}
+
+export component SearchBox inherits Rectangle {
+    in property <color> accent;
+    in property <string> placeholder: "Type to search apps";
+    in-out property <string> text;
+    callback edited(string);
+    public function focus-input() { input.focus(); }
+
+    height: 48px;
+    border-radius: 14px;
+    background: #ffffff0d;
+    border-width: 1px;
+    border-color: input.has-focus ? accent : #ffffff1f;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+
+        Path {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: #A4ADC2;
+            stroke-width: 2.2px;
+            commands: "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20";
+        }
+        Rectangle {
+            input := TextInput {
+                text <=> root.text;
+                single-line: true;
+                font-size: 16px;
+                color: #E8ECF5;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+            }
+            if root.text == "": Text {
+                x: 0;
+                text: root.placeholder;
+                font-size: 16px;
+                color: #8B94AA;
+                vertical-alignment: center;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+component TextButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 40px;
+    width: t.preferred-width + 28px;
+    border-radius: 11px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    t := Text { text: root.label; font-size: 14px; font-weight: 500; color: #E8ECF5; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export { TextButton }

@@ -1,6 +1,6 @@
 [package]
 name = "resobar"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
 description = "Resobar — a custom Windows taskbar replacement"
 
@@ -19,6 +19,9 @@ features = [
   "Win32_Graphics_Gdi",
   "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
   "Win32_System_Com",
   "Win32_System_Registry",
   "Win32_System_Threading",

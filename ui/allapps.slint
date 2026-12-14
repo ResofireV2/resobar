@@ -1,0 +1,122 @@
+import { LaunchItem, AppIcon, SearchBox } from "common.slint";
+
+// Every installed app in a big grid.
+export component AllApps inherits Window {
+    title: "Resobar All apps";
+    no-frame: true;
+    always-on-top: true;
+    width: 1000px;
+    height: 720px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <float> corner: 0.3;
+    in property <[LaunchItem]> apps;
+    in property <bool> loading;
+    in-out property <string> filter;
+
+    callback filter-edited(string);
+    callback activate(int);
+    callback app-menu(int);
+    callback dismiss();
+
+    public function focus-search() { search.focus-input(); }
+
+    property <int> cols: 7;
+    property <length> cell-w: (self.width - 48px) / cols;
+    property <length> cell-h: 128px;
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 18px;
+
+            HorizontalLayout {
+                spacing: 16px;
+                Text {
+                    text: "All apps";
+                    font-size: 24px;
+                    font-weight: 600;
+                    color: #E8ECF5;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.loading ? "loading…" : root.apps.length + " apps";
+                    font-size: 14px;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                search := SearchBox {
+                    width: 320px;
+                    accent: root.accent;
+                    placeholder: "Filter apps";
+                    text <=> root.filter;
+                    edited(t) => { root.filter-edited(t); }
+                }
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    y: 2px;
+                    border-radius: 12px;
+                    background: cta.has-hover ? #ffffff14 : transparent;
+                    Path {
+                        width: 16px;
+                        height: 16px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: #E8ECF5;
+                        stroke-width: 2.2px;
+                        commands: "M6 6L18 18M18 6L6 18";
+                    }
+                    cta := TouchArea { mouse-cursor: pointer; clicked => { root.dismiss(); } }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: Math.ceil(root.apps.length / root.cols) * root.cell-h;
+                for item[i] in root.apps: Rectangle {
+                    x: Math.mod(i, root.cols) * root.cell-w;
+                    y: Math.floor(i / root.cols) * root.cell-h;
+                    width: root.cell-w - 6px;
+                    height: root.cell-h - 6px;
+                    border-radius: 16px;
+                    background: ta.has-hover ? #ffffff10 : transparent;
+                    AppIcon {
+                        y: 14px;
+                        item: item;
+                        size: 64px;
+                        corner: root.corner;
+                    }
+                    Text {
+                        y: 88px;
+                        width: parent.width - 12px;
+                        text: item.name;
+                        font-size: 13px;
+                        color: #E8ECF5;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.activate(i); }
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                                root.app-menu(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

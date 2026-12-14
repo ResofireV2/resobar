@@ -1,14 +1,17 @@
 //! Finding open windows, and launching / switching to / closing apps.
 
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_LWIN,
-};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetWindow,
@@ -24,6 +27,74 @@ pub struct AppWindow {
     pub hwnd: isize,
     /// Lower-cased full path of the owning process's .exe.
     pub exe: String,
+    /// The app's AppUserModelID, if it has one. Store apps all run inside a
+    /// shared host process, so this is the only way to tell them apart.
+    pub aumid: Option<String>,
+}
+
+/// (process id, exe, aumid) for a window.
+type Identity = (u32, String, Option<String>);
+
+thread_local! {
+    /// hwnd -> identity. Looking these up costs a few system calls, and the
+    /// window list is refreshed several times a second.
+    static CACHE: std::cell::RefCell<std::collections::HashMap<isize, Identity>> = Default::default();
+}
+
+fn process_id(h: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid
+}
+
+/// The AppUserModelID set on a window (Store apps, and desktop apps that set one).
+fn window_aumid(h: HWND) -> Option<String> {
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let text = PropVariantToStringAlloc(&value).ok()?;
+        let s = PCWSTR(text.0).to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const _));
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// The AppUserModelID of a packaged (Store-installed) process.
+fn process_aumid(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut len = 512u32;
+        let mut buf = vec![0u16; len as usize];
+        let rc = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(process);
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]);
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// Window identity, cached per window.
+fn identify(h: HWND) -> Option<(String, Option<String>)> {
+    let pid = process_id(h);
+    if pid == 0 {
+        return None;
+    }
+    let key = h.0 as isize;
+    if let Some((cached_pid, exe, aumid)) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        if cached_pid == pid {
+            return Some((exe, aumid));
+        }
+    }
+    let exe = exe_of_window(h)?;
+    let aumid = window_aumid(h).or_else(|| process_aumid(pid));
+    CACHE.with(|c| {
+        c.borrow_mut()
+            .insert(key, (pid, exe.clone(), aumid.clone()))
+    });
+    Some((exe, aumid))
 }
 
 fn hwnd(v: isize) -> HWND {
@@ -108,10 +179,11 @@ struct EnumState {
 unsafe extern "system" fn enum_proc(h: HWND, lparam: LPARAM) -> BOOL {
     let state = &mut *(lparam.0 as *mut EnumState);
     if is_taskbar_window(h, state.own) {
-        if let Some(exe) = exe_of_window(h) {
+        if let Some((exe, aumid)) = identify(h) {
             state.out.push(AppWindow {
                 hwnd: h.0 as isize,
                 exe,
+                aumid,
             });
         }
     }
@@ -130,6 +202,9 @@ pub fn list_windows(own: isize) -> Vec<AppWindow> {
             LPARAM(&mut state as *mut EnumState as isize),
         );
     }
+    // Forget windows that have closed.
+    let live: std::collections::HashSet<isize> = state.out.iter().map(|w| w.hwnd).collect();
+    CACHE.with(|c| c.borrow_mut().retain(|k, _| live.contains(k)));
     state.out
 }
 
@@ -197,21 +272,7 @@ pub fn launch(target: &str, args: Option<&str>) {
     }
 }
 
-/// Opens the Windows Start menu by tapping the Windows key.
-/// (A stand-in until our own launcher arrives in week 2.)
-pub fn open_windows_start() {
-    let key = |flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VK_LWIN,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
-    unsafe {
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
+/// The exact foreground window (not its owner).
+pub fn foreground_raw() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
 }

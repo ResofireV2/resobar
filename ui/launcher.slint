@@ -1,0 +1,180 @@
+import { LaunchItem, AppIcon, SearchBox, TextButton } from "common.slint";
+
+// The Start launcher: search on top, pinned apps (or search results) below.
+export component Launcher inherits Window {
+    title: "Resobar Launcher";
+    no-frame: true;
+    always-on-top: true;
+    width: 520px;
+    height: 540px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <float> corner: 0.3;
+    in property <[LaunchItem]> pinned;
+    in property <[LaunchItem]> results;
+    in property <bool> loading;
+    in-out property <string> query;
+
+    callback query-edited(string);
+    callback activate-pinned(int);
+    callback activate-result(int);
+    callback pinned-menu(int);
+    callback result-menu(int);
+    callback move-selection(int);
+    callback confirm();
+    callback dismiss();
+    callback show-all();
+    callback open-settings();
+
+    public function focus-search() { search.focus-input(); }
+
+    property <bool> searching: query != "";
+    property <length> cell-w: (self.width - 36px) / 4;
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            if (ev.text == Key.UpArrow) { root.move-selection(-1); return accept; }
+            if (ev.text == Key.DownArrow) { root.move-selection(1); return accept; }
+            if (ev.text == Key.Return) { root.confirm(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+
+            search := SearchBox {
+                accent: root.accent;
+                text <=> root.query;
+                edited(t) => { root.query-edited(t); }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                // Pinned apps
+                if !root.searching: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "PINNED";
+                        font-size: 12px;
+                        font-weight: 600;
+                        letter-spacing: 1px;
+                        color: #A4ADC2;
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: Math.ceil(root.pinned.length / 4) * 104px;
+                        for item[i] in root.pinned: Rectangle {
+                            x: Math.mod(i, 4) * root.cell-w;
+                            y: Math.floor(i / 4) * 104px;
+                            width: root.cell-w - 4px;
+                            height: 100px;
+                            border-radius: 14px;
+                            background: pta.has-hover ? #ffffff10 : transparent;
+                            AppIcon {
+                                y: 12px;
+                                item: item;
+                                size: 50px;
+                                corner: root.corner;
+                            }
+                            Text {
+                                y: 70px;
+                                width: parent.width - 8px;
+                                text: item.name;
+                                font-size: 12px;
+                                color: #E8ECF5;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            pta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.activate-pinned(i); }
+                                pointer-event(ev) => {
+                                    if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                                        root.pinned-menu(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.pinned.length == 0: Text {
+                        text: root.loading ? "Finding your apps…" : "Right-click any app (search for it, or open All apps) to pin it here.";
+                        wrap: word-wrap;
+                        font-size: 13px;
+                        color: #A4ADC2;
+                    }
+                }
+
+                // Search results
+                if root.searching: VerticalLayout {
+                    spacing: 2px;
+                    alignment: start;
+                    for item[i] in root.results: Rectangle {
+                        height: 52px;
+                        border-radius: 12px;
+                        background: item.selected ? #ffffff17 : (rta.has-hover ? #ffffff0d : transparent);
+                        border-width: item.selected ? 1px : 0px;
+                        border-color: root.accent.with-alpha(0.55);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            spacing: 14px;
+                            alignment: start;
+                            AppIcon {
+                                y: (parent.height - self.height) / 2;
+                                item: item;
+                                size: 36px;
+                                corner: root.corner;
+                            }
+                            Text {
+                                text: item.name;
+                                font-size: 15px;
+                                font-weight: 500;
+                                color: #E8ECF5;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        rta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.activate-result(i); }
+                            pointer-event(ev) => {
+                                if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                                    root.result-menu(i);
+                                }
+                            }
+                        }
+                    }
+                    if root.results.length == 0: Text {
+                        text: root.loading ? "Finding your apps…" : "No apps match that search.";
+                        font-size: 14px;
+                        color: #A4ADC2;
+                    }
+                }
+            }
+
+            // Footer
+            Rectangle {
+                height: 1px;
+                background: #ffffff14;
+            }
+            HorizontalLayout {
+                alignment: space-between;
+                TextButton {
+                    label: "All apps";
+                    clicked => { root.show-all(); }
+                }
+                TextButton {
+                    label: "Settings";
+                    clicked => { root.open-settings(); }
+                }
+            }
+        }
+    }
+}

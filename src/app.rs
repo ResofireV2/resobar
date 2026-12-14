@@ -1,6 +1,6 @@
-//! Startup, the update loop, click handling and shutdown.
+//! Startup, the bar's update loop, the launcher, menus, and shutdown.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer,
+    TimerMode, VecModel,
 };
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::HWND;
@@ -17,17 +18,35 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 use crate::config::{self, Config, Pinned};
-use crate::win::{apps, hotkey, icons, menu, pins, shell, watchdog};
-use crate::{AppItem, Bar};
+use crate::win::catalog::AppEntry;
+use crate::win::icons::IconPixels;
+use crate::win::{apps, catalog, hotkey, icons, keyhook, pins, popup, shell, watchdog};
+use crate::{AllApps, AppItem, Bar, LaunchItem, Launcher, MenuItem, MenuWin};
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
 static PREV_STATE: AtomicU32 = AtomicU32::new(0);
 static TOOK_OVER: AtomicBool = AtomicBool::new(false);
 
+thread_local! {
+    /// The running app, reachable from callbacks that arrive from other threads
+    /// (Windows key, emergency hotkey, app list loader) via invoke_from_event_loop.
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+fn with_app(f: impl FnOnce(&Rc<App>)) {
+    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+        f(&app);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+
 /// One button on the bar.
 #[derive(Clone)]
 struct Entry {
-    /// Lower-cased .exe path (or shortcut path) used to group windows.
+    /// Lower-cased .exe path, shortcut path, or "shell:appsfolder\<id>".
     key: String,
     name: String,
     pinned: Option<usize>,
@@ -35,9 +54,8 @@ struct Entry {
     windows: Vec<isize>,
 }
 
-struct State {
+struct BarState {
     cfg: Config,
-    own: isize,
     entries: Vec<Entry>,
     /// Running-but-unpinned apps, in the order they first appeared.
     order: Vec<String>,
@@ -47,6 +65,52 @@ struct State {
     signature: Vec<(String, usize, bool)>,
     model: Rc<VecModel<AppItem>>,
 }
+
+/// An installed app, ready for the launcher.
+struct CatalogApp {
+    name: String,
+    launch: String,
+    exe: Option<String>,
+    image: Option<Image>,
+}
+
+/// What to do with the chosen menu item id.
+type MenuAction = Box<dyn FnOnce(i32)>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Popup {
+    Launcher,
+    AllApps,
+    Menu,
+}
+
+struct App {
+    bar: Bar,
+    launcher: Launcher,
+    all: AllApps,
+    menu: MenuWin,
+    own: Cell<isize>,
+    launcher_hwnd: Cell<isize>,
+    all_hwnd: Cell<isize>,
+    menu_hwnd: Cell<isize>,
+    visible: RefCell<Vec<Popup>>,
+    state: RefCell<BarState>,
+    catalog: RefCell<Vec<CatalogApp>>,
+    catalog_loaded: Cell<bool>,
+    /// Catalog indices currently shown in the launcher's pinned grid / results / All apps.
+    shown_pinned: RefCell<Vec<usize>>,
+    shown_results: RefCell<Vec<usize>>,
+    shown_all: RefCell<Vec<usize>>,
+    selection: Cell<usize>,
+    menu_action: RefCell<Option<MenuAction>>,
+    /// Popup to give focus back to after its menu closes.
+    menu_owner: Cell<Option<Popup>>,
+    timers: RefCell<Vec<Timer>>,
+}
+
+// ---------------------------------------------------------------------------
+// Startup and shutdown
+// ---------------------------------------------------------------------------
 
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -58,15 +122,13 @@ pub fn main() {
             return;
         }
         Some("--restore") => {
-            // Manual rescue: brings the Windows taskbar back (auto-hide off).
             shell::restore_windows_taskbar(0);
             return;
         }
         _ => {}
     }
 
-    // Any crash from here on shows a message and is logged, instead of
-    // vanishing silently (release builds have no console).
+    // Any crash shows a message and is logged instead of vanishing silently.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
@@ -81,42 +143,89 @@ pub fn main() {
     }
 
     let cfg = Config::load_or_create(pins::import_windows_pins);
-    let ui = Bar::new().unwrap_or_else(|e| fail(&format!("Couldn't create the bar window: {e}")));
-    apply_style(&ui, &cfg);
-    ui.show()
-        .unwrap_or_else(|e| fail(&format!("Couldn't show the bar window: {e}")));
+    let bar = Bar::new().unwrap_or_else(|e| fail(&format!("Couldn't create the bar window: {e}")));
+    let launcher =
+        Launcher::new().unwrap_or_else(|e| fail(&format!("Couldn't create the launcher: {e}")));
+    let all = AllApps::new().unwrap_or_else(|e| fail(&format!("Couldn't create All apps: {e}")));
+    let menu = MenuWin::new().unwrap_or_else(|e| fail(&format!("Couldn't create the menu: {e}")));
 
-    // Emergency exit hotkey (works even if the bar is frozen).
+    let app = Rc::new(App {
+        bar,
+        launcher,
+        all,
+        menu,
+        own: Cell::new(0),
+        launcher_hwnd: Cell::new(0),
+        all_hwnd: Cell::new(0),
+        menu_hwnd: Cell::new(0),
+        visible: RefCell::new(Vec::new()),
+        state: RefCell::new(BarState {
+            cfg,
+            entries: Vec::new(),
+            order: Vec::new(),
+            last_fg: 0,
+            icons: HashMap::new(),
+            signature: Vec::new(),
+            model: Rc::new(VecModel::default()),
+        }),
+        catalog: RefCell::new(Vec::new()),
+        catalog_loaded: Cell::new(false),
+        shown_pinned: RefCell::new(Vec::new()),
+        shown_results: RefCell::new(Vec::new()),
+        shown_all: RefCell::new(Vec::new()),
+        selection: Cell::new(0),
+        menu_action: RefCell::new(None),
+        menu_owner: Cell::new(None),
+        timers: RefCell::new(Vec::new()),
+    });
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    app.apply_style();
+
+    // Popups are created off-screen now so their windows exist; they're hidden
+    // again as soon as Windows has made them.
+    for w in [app.launcher.window(), app.all.window(), app.menu.window()] {
+        w.set_position(PhysicalPosition::new(-32000, -32000));
+    }
+    app.bar
+        .show()
+        .unwrap_or_else(|e| fail(&format!("Couldn't show the bar window: {e}")));
+    let _ = app.launcher.show();
+    let _ = app.all.show();
+    let _ = app.menu.show();
+
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
             let _ = slint::quit_event_loop();
         });
     });
 
-    // The native window only exists once the event loop is running, so the
-    // take-over happens from inside the loop, as soon as the window is there.
-    let running: Rc<RefCell<Vec<Timer>>> = Rc::new(RefCell::new(Vec::new()));
+    // The native windows only exist once the event loop runs, so the take-over
+    // happens from inside the loop as soon as they're there.
     let starter = Timer::default();
     {
-        let weak = ui.as_weak();
-        let running = running.clone();
-        let cfg = RefCell::new(Some(cfg));
-        let attempts = std::cell::Cell::new(0u32);
+        let attempts = Cell::new(0u32);
+        let started = Cell::new(false);
         starter.start(TimerMode::Repeated, Duration::from_millis(20), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if !running.borrow().is_empty() {
-                return; // already started
+            if started.get() {
+                return;
             }
-            match window_handle(&ui) {
-                Some(own) => {
-                    if let Some(cfg) = cfg.borrow_mut().take() {
-                        *running.borrow_mut() = start(&ui, own, cfg);
-                    }
+            let handles = with_app_ret(|a| {
+                Some((
+                    native(a.bar.window())?,
+                    native(a.launcher.window())?,
+                    native(a.all.window())?,
+                    native(a.menu.window())?,
+                ))
+            });
+            match handles.flatten() {
+                Some((bar, launcher, all, menu)) => {
+                    started.set(true);
+                    with_app(|a| a.start(bar, launcher, all, menu));
                 }
                 None => {
                     attempts.set(attempts.get() + 1);
                     if attempts.get() > 250 {
-                        report_error("Resobar couldn't get its window from Windows after 5 seconds, so it's closing. The Windows taskbar was not changed.");
+                        report_error("Resobar couldn't get its windows from Windows after 5 seconds, so it's closing. The Windows taskbar was not changed.");
                         let _ = slint::quit_event_loop();
                     }
                 }
@@ -126,96 +235,33 @@ pub fn main() {
 
     let _ = slint::run_event_loop_until_quit();
     drop(starter);
-    running.borrow_mut().clear();
+    APP.with(|a| {
+        if let Some(app) = a.borrow_mut().take() {
+            app.timers.borrow_mut().clear();
+        }
+    });
     restore();
 }
 
-/// Takes over from the Windows taskbar and starts everything. Returns the
-/// timers, which must stay alive while the bar runs.
-fn start(ui: &Bar, own: isize, cfg: Config) -> Vec<Timer> {
-    // From here on, every way out restores the Windows taskbar.
-    PREV_STATE.store(shell::hide_windows_taskbar(), Ordering::SeqCst);
-    TOOK_OVER.store(true, Ordering::SeqCst);
-    watchdog::spawn(PREV_STATE.load(Ordering::SeqCst));
-    shell::become_appbar(HWND(own as *mut _), bar_height(&cfg));
+fn with_app_ret<T>(f: impl FnOnce(&Rc<App>) -> T) -> Option<T> {
+    APP.with(|a| a.borrow().clone()).map(|app| f(&app))
+}
 
-    let model = Rc::new(VecModel::<AppItem>::default());
-    ui.set_apps(ModelRc::from(model.clone()));
-    let state = Rc::new(RefCell::new(State {
-        cfg,
-        own,
-        entries: Vec::new(),
-        order: Vec::new(),
-        last_fg: 0,
-        icons: HashMap::new(),
-        signature: Vec::new(),
-        model,
-    }));
-    refresh(&state);
-
-    // Window list: poll a few times a second. (Event hooks replace this later.)
-    let poll = Timer::default();
-    {
-        let state = state.clone();
-        poll.start(TimerMode::Repeated, Duration::from_millis(250), move || {
-            refresh(&state)
-        });
+/// Undo everything, in reverse order. Safe to call more than once.
+fn restore() {
+    if TOOK_OVER.swap(false, Ordering::SeqCst) {
+        shell::release_appbar();
+        shell::restore_windows_taskbar(PREV_STATE.load(Ordering::SeqCst));
     }
+}
 
-    // Clock.
-    let clock = Timer::default();
-    {
-        let weak = ui.as_weak();
-        let state = state.clone();
-        let tick = move || {
-            if let Some(ui) = weak.upgrade() {
-                let now = chrono::Local::now();
-                let fmt = if state.borrow().cfg.clock_24h {
-                    "%H:%M"
-                } else {
-                    "%-I:%M %p"
-                };
-                ui.set_time_text(now.format(fmt).to_string().into());
-                ui.set_date_text(now.format("%a, %b %-d").to_string().into());
-            }
-        };
-        tick();
-        clock.start(TimerMode::Repeated, Duration::from_secs(1), tick);
+/// A window's native handle, once Windows has created it.
+fn native(w: &slint::Window) -> Option<isize> {
+    let handle = w.window_handle();
+    match handle.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+        _ => None,
     }
-
-    // Safety net in case Explorer shows its taskbar again without telling us.
-    let guard = Timer::default();
-    guard.start(
-        TimerMode::Repeated,
-        Duration::from_secs(2),
-        shell::keep_windows_taskbar_hidden,
-    );
-
-    // Clicks.
-    {
-        let state = state.clone();
-        ui.on_app_clicked(move |i| {
-            on_click(&state, i as usize);
-            let state = state.clone();
-            Timer::single_shot(Duration::from_millis(60), move || refresh(&state));
-        });
-    }
-    {
-        let state = state.clone();
-        ui.on_app_menu(move |i| on_app_menu(&state, i as usize));
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        ui.on_bar_menu(move || {
-            if let Some(ui) = weak.upgrade() {
-                on_bar_menu(&ui, &state);
-            }
-        });
-    }
-    ui.on_start_clicked(apps::open_windows_start);
-
-    vec![poll, clock, guard]
 }
 
 /// Shows an error box and appends it to %APPDATA%\Resobar\resobar.log.
@@ -248,110 +294,332 @@ fn fail(message: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Undo everything, in reverse order. Safe to call more than once.
-fn restore() {
-    if TOOK_OVER.swap(false, Ordering::SeqCst) {
-        shell::release_appbar();
-        shell::restore_windows_taskbar(PREV_STATE.load(Ordering::SeqCst));
-    }
+fn pixels_to_image(px: &IconPixels) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &px.rgba, px.width, px.height,
+    ))
 }
 
-/// The bar's native window handle, once Windows has created it.
-fn window_handle(ui: &Bar) -> Option<isize> {
-    let handle = ui.window().window_handle();
-    match handle.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
-        _ => None,
-    }
+fn letter(name: &str) -> slint::SharedString {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default()
+        .into()
 }
 
-/// Bar height in logical pixels: tile + room for the indicator.
-fn bar_height(cfg: &Config) -> f32 {
-    cfg.icon_size + 14.0 + 16.0
-}
-
-fn apply_style(ui: &Bar, cfg: &Config) {
-    ui.set_icon_size(cfg.icon_size);
-    ui.set_corner(cfg.corner);
-    ui.set_accent(config::color(
-        &cfg.accent,
-        slint::Color::from_rgb_u8(0xF5, 0xA5, 0x24),
-    ));
-    ui.set_bar_color(config::color(
-        &cfg.bar_color,
-        slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E),
-    ));
-}
-
-/// Rebuilds the button list from the open windows. Only touches the UI if
-/// something actually changed.
-fn refresh(state: &Rc<RefCell<State>>) {
-    let mut st = state.borrow_mut();
-    let windows = apps::list_windows(st.own);
-    let fg = apps::foreground();
-    if fg != 0 && fg != st.own {
-        st.last_fg = fg;
-    }
-
-    let mut groups: HashMap<String, Vec<isize>> = HashMap::new();
-    let mut seen_order: Vec<String> = Vec::new();
-    for w in windows {
-        if !groups.contains_key(&w.exe) {
-            seen_order.push(w.exe.clone());
+impl App {
+    fn start(self: &Rc<Self>, bar: isize, launcher: isize, all: isize, menu: isize) {
+        self.own.set(bar);
+        self.launcher_hwnd.set(launcher);
+        self.all_hwnd.set(all);
+        self.menu_hwnd.set(menu);
+        let _ = self.launcher.hide();
+        let _ = self.all.hide();
+        let _ = self.menu.hide();
+        for h in [launcher, all, menu] {
+            popup::prepare(h, (0x2A, 0x30, 0x42));
         }
-        groups.entry(w.exe).or_default().push(w.hwnd);
-    }
+        popup::set_deactivate_handler(|lost, gained| with_app(|a| a.on_deactivate(lost, gained)));
 
-    let mut entries = Vec::new();
-    for (i, p) in st.cfg.pinned.iter().enumerate() {
-        let key = p.path.to_lowercase();
-        let windows = groups.remove(&key).unwrap_or_default();
-        entries.push(Entry {
-            key,
-            name: p.name.clone(),
-            pinned: Some(i),
-            windows,
-        });
-    }
+        // Take over from the Windows taskbar. From here on, every way out restores it.
+        PREV_STATE.store(shell::hide_windows_taskbar(), Ordering::SeqCst);
+        TOOK_OVER.store(true, Ordering::SeqCst);
+        watchdog::spawn(PREV_STATE.load(Ordering::SeqCst));
+        let height = bar_height(&self.state.borrow().cfg);
+        shell::become_appbar(HWND(bar as *mut _), height);
 
-    // Unpinned running apps keep their position instead of jumping around.
-    st.order.retain(|k| groups.contains_key(k));
-    for k in seen_order {
-        if groups.contains_key(&k) && !st.order.contains(&k) {
-            st.order.push(k);
-        }
-    }
-    for key in st.order.clone() {
-        if let Some(windows) = groups.remove(&key) {
-            entries.push(Entry {
-                name: display_name(&key),
-                key,
-                pinned: None,
-                windows,
+        let model = self.state.borrow().model.clone();
+        self.bar.set_apps(ModelRc::from(model));
+        self.refresh();
+        self.wire_callbacks();
+
+        // Windows key.
+        if self.state.borrow().cfg.windows_key {
+            keyhook::spawn(|| {
+                let _ = slint::invoke_from_event_loop(|| with_app(|a| a.toggle_launcher()));
             });
         }
+
+        // Find installed apps in the background.
+        std::thread::spawn(|| {
+            let apps = catalog::load();
+            let _ = slint::invoke_from_event_loop(move || with_app(|a| a.set_catalog(apps)));
+        });
+
+        let mut timers = Vec::new();
+        let poll = Timer::default();
+        poll.start(TimerMode::Repeated, Duration::from_millis(250), || {
+            with_app(|a| a.refresh())
+        });
+        timers.push(poll);
+
+        let clock = Timer::default();
+        let tick = || {
+            with_app(|a| {
+                let now = chrono::Local::now();
+                let fmt = if a.state.borrow().cfg.clock_24h {
+                    "%H:%M"
+                } else {
+                    "%-I:%M %p"
+                };
+                a.bar.set_time_text(now.format(fmt).to_string().into());
+                a.bar
+                    .set_date_text(now.format("%a, %b %-d").to_string().into());
+            })
+        };
+        tick();
+        clock.start(TimerMode::Repeated, Duration::from_secs(1), tick);
+        timers.push(clock);
+
+        let guard = Timer::default();
+        guard.start(
+            TimerMode::Repeated,
+            Duration::from_secs(2),
+            shell::keep_windows_taskbar_hidden,
+        );
+        timers.push(guard);
+
+        *self.timers.borrow_mut() = timers;
     }
 
-    let focus = st.last_fg;
-    let signature: Vec<(String, usize, bool)> = entries
-        .iter()
-        .map(|e| (e.key.clone(), e.windows.len(), e.windows.contains(&focus)))
-        .collect();
-    st.entries = entries;
-    if signature == st.signature {
-        return;
+    fn apply_style(&self) {
+        let st = self.state.borrow();
+        let cfg = &st.cfg;
+        let accent = config::color(&cfg.accent, slint::Color::from_rgb_u8(0xF5, 0xA5, 0x24));
+        let bar_color = config::color(&cfg.bar_color, slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E));
+        let panel = lighten(bar_color, 0.035);
+        self.bar.set_icon_size(cfg.icon_size);
+        self.bar.set_corner(cfg.corner);
+        self.bar.set_accent(accent);
+        self.bar.set_bar_color(bar_color);
+        self.launcher.set_accent(accent);
+        self.launcher.set_panel(panel);
+        self.launcher.set_corner(cfg.corner);
+        self.all.set_accent(accent);
+        self.all.set_panel(panel);
+        self.all.set_corner(cfg.corner);
+        self.menu.set_accent(accent);
+        self.menu.set_panel(panel);
     }
-    st.signature = signature;
 
-    let items: Vec<AppItem> = st
-        .entries
-        .clone()
-        .iter()
-        .map(|e| {
+    fn wire_callbacks(self: &Rc<Self>) {
+        // Bar
+        self.bar.on_app_clicked(|i| {
+            with_app(|a| {
+                a.hide_popups();
+                a.on_click(i as usize);
+            });
+            Timer::single_shot(Duration::from_millis(60), || with_app(|a| a.refresh()));
+        });
+        self.bar
+            .on_app_menu(|i| with_app(|a| a.bar_app_menu(i as usize)));
+        self.bar.on_bar_menu(|| with_app(|a| a.bar_menu()));
+        self.bar
+            .on_start_clicked(|| with_app(|a| a.toggle_launcher()));
+
+        // Launcher
+        self.launcher
+            .on_query_edited(|q| with_app(|a| a.search(&q)));
+        self.launcher
+            .on_move_selection(|d| with_app(|a| a.move_selection(d)));
+        self.launcher.on_confirm(|| {
+            with_app(|a| {
+                let idx = a.shown_results.borrow().get(a.selection.get()).copied();
+                if let Some(i) = idx {
+                    a.launch_catalog(i);
+                }
+            })
+        });
+        self.launcher.on_activate_pinned(|i| {
+            with_app(|a| {
+                let idx = a.shown_pinned.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.launch_catalog(c);
+                }
+            })
+        });
+        self.launcher.on_activate_result(|i| {
+            with_app(|a| {
+                let idx = a.shown_results.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.launch_catalog(c);
+                }
+            })
+        });
+        self.launcher.on_pinned_menu(|i| {
+            with_app(|a| {
+                let idx = a.shown_pinned.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.catalog_menu(c, Popup::Launcher);
+                }
+            })
+        });
+        self.launcher.on_result_menu(|i| {
+            with_app(|a| {
+                let idx = a.shown_results.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.catalog_menu(c, Popup::Launcher);
+                }
+            })
+        });
+        self.launcher.on_dismiss(|| with_app(|a| a.hide_popups()));
+        self.launcher
+            .on_show_all(|| with_app(|a| a.open_all_apps()));
+        self.launcher.on_open_settings(|| {
+            with_app(|a| {
+                a.hide_popups();
+                open_config_file();
+            })
+        });
+
+        // All apps
+        self.all
+            .on_filter_edited(|f| with_app(|a| a.fill_all_apps(&f)));
+        self.all.on_activate(|i| {
+            with_app(|a| {
+                let idx = a.shown_all.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.launch_catalog(c);
+                }
+            })
+        });
+        self.all.on_app_menu(|i| {
+            with_app(|a| {
+                let idx = a.shown_all.borrow().get(i as usize).copied();
+                if let Some(c) = idx {
+                    a.catalog_menu(c, Popup::AllApps);
+                }
+            })
+        });
+        self.all.on_dismiss(|| with_app(|a| a.hide_popups()));
+
+        // Menu
+        self.menu.on_chosen(|id| {
+            with_app(|a| {
+                let action = a.menu_action.borrow_mut().take();
+                a.close_menu();
+                if let Some(f) = action {
+                    f(id);
+                }
+            })
+        });
+        self.menu.on_dismiss(|| with_app(|a| a.close_menu()));
+    }
+
+    // -----------------------------------------------------------------------
+    // The bar
+    // -----------------------------------------------------------------------
+
+    /// Rebuilds the button list from the open windows. Only touches the UI if
+    /// something actually changed.
+    fn refresh(&self) {
+        let own = self.own.get();
+        if own == 0 {
+            return;
+        }
+        let windows = apps::list_windows(own);
+        let fg = apps::foreground();
+        let ours = [
+            own,
+            self.launcher_hwnd.get(),
+            self.all_hwnd.get(),
+            self.menu_hwnd.get(),
+        ];
+
+        let mut guard = self.state.borrow_mut();
+        let st = &mut *guard;
+        if fg != 0 && !ours.contains(&fg) {
+            st.last_fg = fg;
+        }
+
+        // Which keys identify each pinned app: its .exe and/or its app ID.
+        let pin_keys: Vec<Vec<String>> = st
+            .cfg
+            .pinned
+            .iter()
+            .map(|p| {
+                let mut k = vec![p.path.to_lowercase()];
+                if let Some(l) = &p.launch {
+                    if l.to_lowercase().starts_with("shell:appsfolder") {
+                        k.push(l.to_lowercase());
+                    }
+                }
+                k
+            })
+            .collect();
+
+        let mut pinned_windows: Vec<Vec<isize>> = vec![Vec::new(); st.cfg.pinned.len()];
+        let mut groups: HashMap<String, Vec<isize>> = HashMap::new();
+        let mut seen_order: Vec<String> = Vec::new();
+        for w in windows {
+            let app_key = w
+                .aumid
+                .as_ref()
+                .map(|id| format!(r"shell:appsfolder\{}", id.to_lowercase()));
+            let hit = pin_keys.iter().position(|keys| {
+                keys.contains(&w.exe) || app_key.as_ref().map(|k| keys.contains(k)).unwrap_or(false)
+            });
+            if let Some(i) = hit {
+                pinned_windows[i].push(w.hwnd);
+                continue;
+            }
+            // Store apps share a host process, so group them by app ID instead.
+            let hosted =
+                w.exe.ends_with(r"\applicationframehost.exe") || w.exe.contains(r"\windowsapps\");
+            let key = match (&app_key, hosted) {
+                (Some(k), true) => k.clone(),
+                _ => w.exe.clone(),
+            };
+            if !groups.contains_key(&key) {
+                seen_order.push(key.clone());
+            }
+            groups.entry(key).or_default().push(w.hwnd);
+        }
+
+        let mut entries = Vec::new();
+        for (i, p) in st.cfg.pinned.iter().enumerate() {
+            entries.push(Entry {
+                key: p.path.to_lowercase(),
+                name: p.name.clone(),
+                pinned: Some(i),
+                windows: std::mem::take(&mut pinned_windows[i]),
+            });
+        }
+        st.order.retain(|k| groups.contains_key(k));
+        for k in seen_order {
+            if !st.order.contains(&k) {
+                st.order.push(k);
+            }
+        }
+        for key in st.order.clone() {
+            if let Some(windows) = groups.remove(&key) {
+                entries.push(Entry {
+                    name: self.name_for(&key),
+                    key,
+                    pinned: None,
+                    windows,
+                });
+            }
+        }
+
+        let focus = st.last_fg;
+        let signature: Vec<(String, usize, bool)> = entries
+            .iter()
+            .map(|e| (e.key.clone(), e.windows.len(), e.windows.contains(&focus)))
+            .collect();
+        st.entries = entries;
+        if signature == st.signature {
+            return;
+        }
+        st.signature = signature;
+
+        let mut items = Vec::with_capacity(st.entries.len());
+        for e in &st.entries {
             let pinned = e.pinned.map(|i| st.cfg.pinned[i].clone());
             let icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
             let tint = pinned.as_ref().and_then(|p| p.tint.clone());
-            AppItem {
+            items.push(AppItem {
                 name: e.name.clone().into(),
                 has_icon: icon.is_some(),
                 icon: icon.unwrap_or_default(),
@@ -359,19 +627,693 @@ fn refresh(state: &Rc<RefCell<State>>) {
                 tint: tint
                     .map(|t| config::color(&t, slint::Color::from_rgb_u8(255, 255, 255)))
                     .unwrap_or_default(),
-                letter: e
-                    .name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_default()
-                    .into(),
+                letter: letter(&e.name),
                 running: !e.windows.is_empty(),
                 focused: e.windows.contains(&focus),
+            });
+        }
+        st.model.set_vec(items);
+    }
+
+    /// A friendly name for a running app that isn't pinned.
+    fn name_for(&self, key: &str) -> String {
+        let catalog = self.catalog.borrow();
+        if let Some(c) = catalog
+            .iter()
+            .find(|c| c.launch.eq_ignore_ascii_case(key) || c.exe.as_deref() == Some(key))
+        {
+            return c.name.clone();
+        }
+        if key.starts_with("shell:") {
+            return "App".into();
+        }
+        let stem = Path::new(key)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut c = stem.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => key.to_string(),
+        }
+    }
+
+    fn on_click(&self, i: usize) {
+        let (entry, cfg_entry, focus) = {
+            let st = self.state.borrow();
+            let Some(e) = st.entries.get(i).cloned() else {
+                return;
+            };
+            let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
+            (e, p, st.last_fg)
+        };
+        if entry.windows.is_empty() {
+            launch_entry(&entry, cfg_entry.as_ref());
+            return;
+        }
+        if entry.windows.len() == 1 {
+            let w = entry.windows[0];
+            if w == focus && !apps::is_minimized(w) {
+                apps::minimize(w);
+            } else {
+                apps::activate(w);
             }
-        })
-        .collect();
-    st.model.set_vec(items);
+            return;
+        }
+        // Several windows: cycle through them.
+        if entry.windows.contains(&focus) {
+            apps::activate(*entry.windows.last().unwrap());
+        } else {
+            apps::activate(entry.windows[0]);
+        }
+    }
+
+    fn bar_app_menu(self: &Rc<Self>, i: usize) {
+        const NEW: i32 = 1;
+        const CLOSE: i32 = 2;
+        const PIN: i32 = 3;
+        const UNPIN: i32 = 4;
+        let (entry, cfg_entry) = {
+            let st = self.state.borrow();
+            let Some(e) = st.entries.get(i).cloned() else {
+                return;
+            };
+            let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
+            (e, p)
+        };
+        let mut items = vec![
+            header(&entry.name),
+            separator(),
+            item(NEW, "Open new window"),
+        ];
+        if !entry.windows.is_empty() {
+            items.push(item(
+                CLOSE,
+                if entry.windows.len() > 1 {
+                    "Close all windows"
+                } else {
+                    "Close window"
+                },
+            ));
+        }
+        items.push(separator());
+        items.push(if entry.pinned.is_some() {
+            danger(UNPIN, "Unpin from taskbar")
+        } else {
+            item(PIN, "Pin to taskbar")
+        });
+
+        self.show_menu(items, None, move |id| {
+            with_app(|a| {
+                match id {
+                    NEW => launch_entry(&entry, cfg_entry.as_ref()),
+                    CLOSE => entry.windows.iter().for_each(|w| apps::close(*w)),
+                    PIN => {
+                        let launch = a
+                            .catalog
+                            .borrow()
+                            .iter()
+                            .find(|c| {
+                                c.launch.eq_ignore_ascii_case(&entry.key)
+                                    || c.exe.as_deref() == Some(entry.key.as_str())
+                            })
+                            .map(|c| c.launch.clone());
+                        a.pin_to_taskbar(Pinned {
+                            name: entry.name.clone(),
+                            path: entry.key.clone(),
+                            launch,
+                            args: None,
+                            icon: None,
+                            tint: None,
+                        });
+                    }
+                    UNPIN => {
+                        if let Some(idx) = entry.pinned {
+                            a.unpin_from_taskbar(idx);
+                        }
+                    }
+                    _ => {}
+                }
+                a.refresh();
+            })
+        });
+    }
+
+    fn bar_menu(self: &Rc<Self>) {
+        const OPEN_CONFIG: i32 = 10;
+        const RELOAD: i32 = 11;
+        const REIMPORT: i32 = 13;
+        const EXIT: i32 = 12;
+        let items = vec![
+            item(OPEN_CONFIG, "Open config file"),
+            item(RELOAD, "Reload config"),
+            item(REIMPORT, "Re-import Windows taskbar pins"),
+            separator(),
+            danger(EXIT, "Exit and restore Windows taskbar"),
+        ];
+        self.show_menu(items, None, |id| {
+            with_app(|a| match id {
+                OPEN_CONFIG => open_config_file(),
+                RELOAD => {
+                    let cfg = Config::load_or_create(Vec::new);
+                    shell::set_bar_height(bar_height(&cfg));
+                    {
+                        let mut st = a.state.borrow_mut();
+                        st.cfg = cfg;
+                        st.icons.clear();
+                        st.signature.clear();
+                    }
+                    a.apply_style();
+                    a.refresh();
+                }
+                REIMPORT => {
+                    let fresh = pins::import_windows_pins();
+                    if !fresh.is_empty() {
+                        {
+                            let mut st = a.state.borrow_mut();
+                            let old = std::mem::take(&mut st.cfg.pinned);
+                            st.cfg.pinned = fresh
+                                .into_iter()
+                                .map(|mut p| {
+                                    if let Some(o) =
+                                        old.iter().find(|o| o.path.eq_ignore_ascii_case(&p.path))
+                                    {
+                                        p.icon = o.icon.clone();
+                                        p.tint = o.tint.clone();
+                                    }
+                                    p
+                                })
+                                .collect();
+                            st.cfg.save();
+                            st.icons.clear();
+                            st.signature.clear();
+                        }
+                        a.refresh();
+                    }
+                }
+                EXIT => {
+                    let _ = slint::quit_event_loop();
+                }
+                _ => {}
+            })
+        });
+    }
+
+    fn pin_to_taskbar(&self, p: Pinned) {
+        let mut st = self.state.borrow_mut();
+        if !st
+            .cfg
+            .pinned
+            .iter()
+            .any(|o| o.path.eq_ignore_ascii_case(&p.path))
+        {
+            st.cfg.pinned.push(p);
+            st.cfg.save();
+            st.signature.clear();
+        }
+    }
+
+    fn unpin_from_taskbar(&self, idx: usize) {
+        let mut st = self.state.borrow_mut();
+        if idx < st.cfg.pinned.len() {
+            st.cfg.pinned.remove(idx);
+            st.cfg.save();
+            st.signature.clear();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // App catalog
+    // -----------------------------------------------------------------------
+
+    fn set_catalog(&self, apps: Vec<AppEntry>) {
+        *self.catalog.borrow_mut() = apps
+            .into_iter()
+            .map(|a| CatalogApp {
+                image: a.icon.as_ref().map(pixels_to_image),
+                name: a.name,
+                launch: a.launch,
+                exe: a.exe,
+            })
+            .collect();
+        self.catalog_loaded.set(true);
+        self.launcher.set_loading(false);
+        self.all.set_loading(false);
+        // Unpinned Store apps on the bar can now get proper names.
+        self.state.borrow_mut().signature.clear();
+        self.refresh();
+        if self.is_visible(Popup::Launcher) {
+            self.fill_launcher();
+        }
+        if self.is_visible(Popup::AllApps) {
+            let f = self.all.get_filter();
+            self.fill_all_apps(&f);
+        }
+    }
+
+    fn launch_item(&self, c: &CatalogApp, selected: bool) -> LaunchItem {
+        LaunchItem {
+            name: c.name.clone().into(),
+            has_icon: c.image.is_some(),
+            icon: c.image.clone().unwrap_or_default(),
+            letter: letter(&c.name),
+            selected,
+        }
+    }
+
+    /// Catalog indices pinned in the launcher (defaults to the taskbar's pins).
+    fn launcher_pin_indices(&self) -> Vec<usize> {
+        let st = self.state.borrow();
+        let catalog = self.catalog.borrow();
+        let find = |launch: &str| {
+            catalog
+                .iter()
+                .position(|c| c.launch.eq_ignore_ascii_case(launch))
+        };
+        match &st.cfg.launcher_pinned {
+            Some(list) => list.iter().filter_map(|l| find(l)).collect(),
+            None => {
+                let mut out = Vec::new();
+                for p in &st.cfg.pinned {
+                    let hit = p.launch.as_deref().and_then(find).or_else(|| {
+                        let path = p.path.to_lowercase();
+                        catalog
+                            .iter()
+                            .position(|c| c.exe.as_deref() == Some(path.as_str()))
+                    });
+                    if let Some(i) = hit {
+                        if !out.contains(&i) {
+                            out.push(i);
+                        }
+                    }
+                    if out.len() == 12 {
+                        break;
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn launch_catalog(&self, idx: usize) {
+        let launch = self.catalog.borrow().get(idx).map(|c| c.launch.clone());
+        self.hide_popups();
+        if let Some(l) = launch {
+            apps::launch(&l, None);
+        }
+    }
+
+    /// Right-click menu for an app in the launcher or All apps.
+    fn catalog_menu(self: &Rc<Self>, idx: usize, from: Popup) {
+        const PIN_L: i32 = 1;
+        const UNPIN_L: i32 = 2;
+        const PIN_T: i32 = 3;
+        const UNPIN_T: i32 = 4;
+        let (name, launch, exe) = {
+            let c = self.catalog.borrow();
+            let Some(app) = c.get(idx) else { return };
+            (app.name.clone(), app.launch.clone(), app.exe.clone())
+        };
+        let in_launcher = self.launcher_pin_indices().contains(&idx);
+        let taskbar_idx = {
+            let st = self.state.borrow();
+            st.cfg.pinned.iter().position(|p| {
+                p.launch
+                    .as_deref()
+                    .map(|l| l.eq_ignore_ascii_case(&launch))
+                    .unwrap_or(false)
+                    || exe
+                        .as_deref()
+                        .map(|e| p.path.eq_ignore_ascii_case(e))
+                        .unwrap_or(false)
+            })
+        };
+        let items = vec![
+            header(&name),
+            separator(),
+            if in_launcher {
+                item(UNPIN_L, "Unpin from launcher")
+            } else {
+                item(PIN_L, "Pin to launcher")
+            },
+            if taskbar_idx.is_some() {
+                item(UNPIN_T, "Unpin from taskbar")
+            } else {
+                item(PIN_T, "Pin to taskbar")
+            },
+        ];
+        self.show_menu(items, Some(from), move |id| {
+            with_app(|a| {
+                match id {
+                    PIN_L | UNPIN_L => {
+                        let mut list: Vec<String> = {
+                            let c = a.catalog.borrow();
+                            a.launcher_pin_indices()
+                                .iter()
+                                .map(|&i| c[i].launch.clone())
+                                .collect()
+                        };
+                        if id == PIN_L {
+                            list.push(launch.clone());
+                        } else {
+                            list.retain(|l| !l.eq_ignore_ascii_case(&launch));
+                        }
+                        let mut st = a.state.borrow_mut();
+                        st.cfg.launcher_pinned = Some(list);
+                        st.cfg.save();
+                    }
+                    PIN_T => a.pin_to_taskbar(Pinned {
+                        name: name.clone(),
+                        path: exe.clone().unwrap_or_else(|| launch.clone()),
+                        launch: Some(launch.clone()),
+                        args: None,
+                        icon: None,
+                        tint: None,
+                    }),
+                    UNPIN_T => {
+                        if let Some(i) = taskbar_idx {
+                            a.unpin_from_taskbar(i);
+                        }
+                    }
+                    _ => {}
+                }
+                a.refresh();
+                if a.is_visible(Popup::Launcher) {
+                    a.fill_launcher();
+                }
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Launcher
+    // -----------------------------------------------------------------------
+
+    fn toggle_launcher(self: &Rc<Self>) {
+        if self.is_visible(Popup::Launcher) {
+            self.hide_popups();
+        } else {
+            self.open_launcher();
+        }
+    }
+
+    fn open_launcher(self: &Rc<Self>) {
+        if self.launcher_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        self.launcher.set_query("".into());
+        self.launcher.set_loading(!self.catalog_loaded.get());
+        self.fill_launcher();
+
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let (w, h) = ((520.0 * s) as i32, (540.0 * s) as i32);
+        let x = bar.left + (12.0 * s) as i32;
+        let y = bar.top - h - (10.0 * s) as i32;
+        popup::place(self.launcher_hwnd.get(), x, y, w, h);
+        let _ = self.launcher.show();
+        popup::place(self.launcher_hwnd.get(), x, y, w, h);
+        popup::focus(self.launcher_hwnd.get());
+        self.launcher.invoke_focus_search();
+        self.set_visible(Popup::Launcher, true);
+        self.bar.set_launcher_open(true);
+    }
+
+    fn fill_launcher(&self) {
+        let pins = self.launcher_pin_indices();
+        let items: Vec<LaunchItem> = {
+            let c = self.catalog.borrow();
+            pins.iter()
+                .map(|&i| self.launch_item(&c[i], false))
+                .collect()
+        };
+        *self.shown_pinned.borrow_mut() = pins;
+        self.launcher
+            .set_pinned(ModelRc::new(VecModel::from(items)));
+        let q = self.launcher.get_query();
+        self.search(&q);
+    }
+
+    fn search(&self, query: &str) {
+        let q = query.trim().to_lowercase();
+        let mut hits: Vec<(u8, usize)> = Vec::new();
+        if !q.is_empty() {
+            let c = self.catalog.borrow();
+            for (i, app) in c.iter().enumerate() {
+                let n = app.name.to_lowercase();
+                let rank = if n.starts_with(&q) {
+                    0
+                } else if n
+                    .split(|ch: char| !ch.is_alphanumeric())
+                    .any(|w| w.starts_with(&q))
+                {
+                    1
+                } else if n.contains(&q) {
+                    2
+                } else {
+                    continue;
+                };
+                hits.push((rank, i));
+            }
+        }
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        hits.truncate(6);
+        *self.shown_results.borrow_mut() = hits.iter().map(|h| h.1).collect();
+        self.selection.set(0);
+        self.show_results();
+    }
+
+    fn show_results(&self) {
+        let sel = self.selection.get();
+        let items: Vec<LaunchItem> = {
+            let c = self.catalog.borrow();
+            self.shown_results
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(n, &i)| self.launch_item(&c[i], n == sel))
+                .collect()
+        };
+        self.launcher
+            .set_results(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn move_selection(&self, delta: i32) {
+        let n = self.shown_results.borrow().len() as i32;
+        if n == 0 {
+            return;
+        }
+        let next = (self.selection.get() as i32 + delta).rem_euclid(n);
+        self.selection.set(next as usize);
+        self.show_results();
+    }
+
+    // -----------------------------------------------------------------------
+    // All apps
+    // -----------------------------------------------------------------------
+
+    fn open_all_apps(self: &Rc<Self>) {
+        self.hide_popups();
+        self.all.set_filter("".into());
+        self.all.set_loading(!self.catalog_loaded.get());
+        self.fill_all_apps("");
+        let s = popup::scale(self.own.get());
+        let work = popup::work_area();
+        let (w, h) = ((1000.0 * s) as i32, (720.0 * s) as i32);
+        let w = w.min(work.right - work.left - 20);
+        let h = h.min(work.bottom - work.top - 20);
+        let x = work.left + (work.right - work.left - w) / 2;
+        let y = work.top + (work.bottom - work.top - h) / 2;
+        popup::place(self.all_hwnd.get(), x, y, w, h);
+        let _ = self.all.show();
+        popup::place(self.all_hwnd.get(), x, y, w, h);
+        popup::focus(self.all_hwnd.get());
+        self.all.invoke_focus_search();
+        self.set_visible(Popup::AllApps, true);
+    }
+
+    fn fill_all_apps(&self, filter: &str) {
+        let f = filter.trim().to_lowercase();
+        let idx: Vec<usize> = self
+            .catalog
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| f.is_empty() || c.name.to_lowercase().contains(&f))
+            .map(|(i, _)| i)
+            .collect();
+        let items: Vec<LaunchItem> = {
+            let c = self.catalog.borrow();
+            idx.iter()
+                .map(|&i| self.launch_item(&c[i], false))
+                .collect()
+        };
+        *self.shown_all.borrow_mut() = idx;
+        self.all.set_apps(ModelRc::new(VecModel::from(items)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Menus and popup visibility
+    // -----------------------------------------------------------------------
+
+    /// Shows a menu at the mouse pointer. `owner` is the popup it was opened
+    /// from (it stays open), or None for the bar.
+    fn show_menu(
+        self: &Rc<Self>,
+        items: Vec<MenuItem>,
+        owner: Option<Popup>,
+        action: impl FnOnce(i32) + 'static,
+    ) {
+        if self.menu_hwnd.get() == 0 {
+            return;
+        }
+        if owner.is_none() {
+            self.hide_popups();
+        }
+        let height_logical: f32 = 16.0
+            + items
+                .iter()
+                .map(|i| match i.kind.as_str() {
+                    "separator" => 9.0,
+                    "header" => 30.0,
+                    _ => 38.0,
+                })
+                .sum::<f32>();
+        self.menu.set_items(ModelRc::new(VecModel::from(items)));
+        *self.menu_action.borrow_mut() = Some(Box::new(action));
+        self.menu_owner.set(owner);
+
+        let s = popup::scale(self.own.get());
+        let (w, h) = ((260.0 * s) as i32, (height_logical * s) as i32);
+        let (cx, cy) = popup::cursor();
+        let mon = popup::monitor_area();
+        let x = cx.min(mon.right - w - 4).max(mon.left + 4);
+        let y = if cy - h >= mon.top { cy - h } else { cy }.min(mon.bottom - h);
+        popup::place(self.menu_hwnd.get(), x, y, w, h);
+        let _ = self.menu.show();
+        popup::place(self.menu_hwnd.get(), x, y, w, h);
+        popup::focus(self.menu_hwnd.get());
+        self.set_visible(Popup::Menu, true);
+    }
+
+    fn close_menu(&self) {
+        if !self.is_visible(Popup::Menu) {
+            return;
+        }
+        self.menu_action.borrow_mut().take();
+        let _ = self.menu.hide();
+        self.set_visible(Popup::Menu, false);
+        // Give focus back to the launcher / All apps it came from.
+        if let Some(owner) = self.menu_owner.take() {
+            if self.is_visible(owner) {
+                let h = if owner == Popup::Launcher {
+                    self.launcher_hwnd.get()
+                } else {
+                    self.all_hwnd.get()
+                };
+                popup::focus(h);
+            }
+        }
+    }
+
+    fn hide_popups(&self) {
+        self.menu_action.borrow_mut().take();
+        self.menu_owner.set(None);
+        let _ = self.menu.hide();
+        let _ = self.launcher.hide();
+        let _ = self.all.hide();
+        self.visible.borrow_mut().clear();
+        self.bar.set_launcher_open(false);
+    }
+
+    fn is_visible(&self, p: Popup) -> bool {
+        self.visible.borrow().contains(&p)
+    }
+
+    fn set_visible(&self, p: Popup, on: bool) {
+        let mut v = self.visible.borrow_mut();
+        v.retain(|x| *x != p);
+        if on {
+            v.push(p);
+        }
+    }
+
+    /// One of our popups lost focus. Clicking anywhere outside our popups
+    /// closes them all; clicking from a menu back into its launcher closes
+    /// just the menu.
+    fn on_deactivate(&self, lost: isize, gained: isize) {
+        let ours = [
+            self.launcher_hwnd.get(),
+            self.all_hwnd.get(),
+            self.menu_hwnd.get(),
+        ];
+        if lost == self.menu_hwnd.get() && self.is_visible(Popup::Menu) {
+            self.menu_action.borrow_mut().take();
+            let _ = self.menu.hide();
+            self.set_visible(Popup::Menu, false);
+        }
+        if gained == 0 || !ours.contains(&gained) {
+            // Give a just-opened popup a moment: focus can bounce while it appears.
+            Timer::single_shot(Duration::from_millis(80), move || {
+                with_app(|a| {
+                    let fg = apps::foreground_raw();
+                    let ours = [a.launcher_hwnd.get(), a.all_hwnd.get(), a.menu_hwnd.get()];
+                    if !ours.contains(&fg) {
+                        a.hide_popups();
+                    }
+                })
+            });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn item(id: i32, label: &str) -> MenuItem {
+    MenuItem {
+        id,
+        label: label.into(),
+        kind: "item".into(),
+    }
+}
+fn danger(id: i32, label: &str) -> MenuItem {
+    MenuItem {
+        id,
+        label: label.into(),
+        kind: "danger".into(),
+    }
+}
+fn header(label: &str) -> MenuItem {
+    MenuItem {
+        id: 0,
+        label: label.into(),
+        kind: "header".into(),
+    }
+}
+fn separator() -> MenuItem {
+    MenuItem {
+        id: 0,
+        label: "".into(),
+        kind: "separator".into(),
+    }
+}
+
+fn open_config_file() {
+    let path = format!("\"{}\"", config::path().display());
+    apps::launch("notepad.exe", Some(&path));
+}
+
+/// Bar height in logical pixels: tile + room for the indicator.
+fn bar_height(cfg: &Config) -> f32 {
+    cfg.icon_size + 14.0 + 16.0
+}
+
+fn lighten(c: slint::Color, t: f32) -> slint::Color {
+    let f = |v: u8| (v as f32 + (255.0 - v as f32) * t).round() as u8;
+    slint::Color::from_rgb_u8(f(c.red()), f(c.green()), f(c.blue()))
 }
 
 fn icon_for(
@@ -387,192 +1329,18 @@ fn icon_for(
             if let Some(path) = custom {
                 return Image::load_from_path(Path::new(&path)).ok();
             }
-            // Prefer the shortcut's icon if one was pinned (it may differ from the .exe's).
+            // Prefer the shortcut / app-list entry's icon if there is one.
             let source = pinned
                 .and_then(|p| p.launch.clone())
                 .unwrap_or_else(|| key.to_string());
-            icons::icon_for_file(&source).map(|px| {
-                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    &px.rgba, px.width, px.height,
-                );
-                Image::from_rgba8(buf)
-            })
+            icons::icon_for_file(&source).map(|px| pixels_to_image(&px))
         })
         .clone()
-}
-
-/// "c:\program files\foo\bar-app.exe" -> "Bar-app"
-fn display_name(exe: &str) -> String {
-    let stem = Path::new(exe)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mut c = stem.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => exe.to_string(),
-    }
-}
-
-fn on_click(state: &Rc<RefCell<State>>, i: usize) {
-    let (entry, cfg_entry, focus) = {
-        let st = state.borrow();
-        let Some(e) = st.entries.get(i).cloned() else {
-            return;
-        };
-        let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
-        (e, p, st.last_fg)
-    };
-
-    if entry.windows.is_empty() {
-        launch_entry(&entry, cfg_entry.as_ref());
-        return;
-    }
-    if entry.windows.len() == 1 {
-        let w = entry.windows[0];
-        if w == focus && !apps::is_minimized(w) {
-            apps::minimize(w);
-        } else {
-            apps::activate(w);
-        }
-        return;
-    }
-    // Several windows: cycle through them, starting with the most recent.
-    if entry.windows.contains(&focus) {
-        apps::activate(*entry.windows.last().unwrap());
-    } else {
-        apps::activate(entry.windows[0]);
-    }
 }
 
 fn launch_entry(entry: &Entry, pinned: Option<&Pinned>) {
     match pinned {
         Some(p) => apps::launch(p.launch.as_deref().unwrap_or(&p.path), p.args.as_deref()),
         None => apps::launch(&entry.key, None),
-    }
-}
-
-fn on_app_menu(state: &Rc<RefCell<State>>, i: usize) {
-    use menu::Entry::*;
-    const NEW: u32 = 1;
-    const CLOSE: u32 = 2;
-    const PIN: u32 = 3;
-    const UNPIN: u32 = 4;
-
-    let (entry, cfg_entry, own) = {
-        let st = state.borrow();
-        let Some(e) = st.entries.get(i).cloned() else {
-            return;
-        };
-        let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
-        (e, p, st.own)
-    };
-    let close_label = if entry.windows.len() > 1 {
-        "Close all windows"
-    } else {
-        "Close window"
-    };
-    let mut items = vec![
-        Disabled(&entry.name),
-        Separator,
-        Item(NEW, "Open new window"),
-    ];
-    if !entry.windows.is_empty() {
-        items.push(Item(CLOSE, close_label));
-    }
-    items.push(Separator);
-    items.push(if entry.pinned.is_some() {
-        Item(UNPIN, "Unpin from taskbar")
-    } else {
-        Item(PIN, "Pin to taskbar")
-    });
-
-    match menu::show(own, &items) {
-        Some(NEW) => launch_entry(&entry, cfg_entry.as_ref()),
-        Some(CLOSE) => entry.windows.iter().for_each(|w| apps::close(*w)),
-        Some(PIN) => {
-            let mut st = state.borrow_mut();
-            st.cfg.pinned.push(Pinned {
-                name: entry.name.clone(),
-                path: entry.key.clone(),
-                launch: None,
-                args: None,
-                icon: None,
-                tint: None,
-            });
-            st.cfg.save();
-            st.signature.clear();
-        }
-        Some(UNPIN) => {
-            let mut st = state.borrow_mut();
-            if let Some(idx) = entry.pinned {
-                st.cfg.pinned.remove(idx);
-                st.cfg.save();
-                st.signature.clear();
-            }
-        }
-        _ => {}
-    }
-    refresh(state);
-}
-
-fn on_bar_menu(ui: &Bar, state: &Rc<RefCell<State>>) {
-    use menu::Entry::*;
-    const OPEN_CONFIG: u32 = 10;
-    const RELOAD: u32 = 11;
-    const EXIT: u32 = 12;
-    const REIMPORT: u32 = 13;
-
-    let own = state.borrow().own;
-    let items = [
-        Item(OPEN_CONFIG, "Open config file"),
-        Item(RELOAD, "Reload config"),
-        Item(REIMPORT, "Re-import Windows taskbar pins"),
-        Separator,
-        Item(EXIT, "Exit and restore Windows taskbar"),
-    ];
-    match menu::show(own, &items) {
-        Some(OPEN_CONFIG) => {
-            let path = format!("\"{}\"", config::path().display());
-            apps::launch("notepad.exe", Some(&path));
-        }
-        Some(RELOAD) => {
-            let cfg = Config::load_or_create(Vec::new);
-            apply_style(ui, &cfg);
-            shell::set_bar_height(bar_height(&cfg));
-            let mut st = state.borrow_mut();
-            st.cfg = cfg;
-            st.icons.clear();
-            st.signature.clear();
-            drop(st);
-            refresh(state);
-        }
-        Some(REIMPORT) => {
-            let fresh = pins::import_windows_pins();
-            if !fresh.is_empty() {
-                let mut st = state.borrow_mut();
-                // Keep any custom icon/tint you'd already set for the same app.
-                let old = std::mem::take(&mut st.cfg.pinned);
-                st.cfg.pinned = fresh
-                    .into_iter()
-                    .map(|mut p| {
-                        if let Some(o) = old.iter().find(|o| o.path.eq_ignore_ascii_case(&p.path)) {
-                            p.icon = o.icon.clone();
-                            p.tint = o.tint.clone();
-                        }
-                        p
-                    })
-                    .collect();
-                st.cfg.save();
-                st.icons.clear();
-                st.signature.clear();
-                drop(st);
-                refresh(state);
-            }
-        }
-        Some(EXIT) => {
-            let _ = slint::quit_event_loop();
-        }
-        _ => {}
     }
 }

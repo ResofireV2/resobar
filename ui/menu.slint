@@ -1,0 +1,57 @@
+import { MenuItem } from "common.slint";
+
+// Right-click menu, styled to match the bar.
+export component MenuWin inherits Window {
+    title: "Resobar Menu";
+    no-frame: true;
+    always-on-top: true;
+    width: 260px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> panel: #121726;
+    in property <color> accent: #F5A524;
+    in property <[MenuItem]> items;
+    callback chosen(int);
+    callback dismiss();
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 0px;
+            alignment: start;
+            for item in root.items: Rectangle {
+                height: item.kind == "separator" ? 9px : (item.kind == "header" ? 30px : 38px);
+                border-radius: 9px;
+                background: (item.kind == "item" || item.kind == "danger") && ta.has-hover ? #ffffff14 : transparent;
+
+                if item.kind == "separator": Rectangle {
+                    height: 1px;
+                    x: 6px;
+                    width: parent.width - 12px;
+                    background: #ffffff1a;
+                }
+                if item.kind != "separator": Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: item.label;
+                    font-size: item.kind == "header" ? 12px : 14px;
+                    font-weight: item.kind == "header" ? 600 : 400;
+                    color: item.kind == "header" ? #A4ADC2 : (item.kind == "danger" ? #FF9B8A : #E8ECF5);
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ta := TouchArea {
+                    enabled: item.kind == "item" || item.kind == "danger";
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => { root.chosen(item.id); }
+                }
+            }
+        }
+    }
+}

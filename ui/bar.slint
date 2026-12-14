@@ -83,6 +83,7 @@ export component Bar inherits Window {
     in property <color> bar-color: #0E121E;
     in property <string> time-text: "3:39 PM";
     in property <string> date-text: "Sun, Dec 13";
+    in property <bool> launcher-open;
 
     callback app-clicked(int);
     callback app-menu(int);
@@ -119,12 +120,14 @@ export component Bar inherits Window {
         width: root.tile;
         height: root.tile;
         border-radius: root.tile * root.corner;
-        background: start-ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C;
+        background: root.launcher-open ? root.accent.with-alpha(0.26) : (start-ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
         border-width: 1.5px;
-        border-color: root.accent.with-alpha(start-ta.has-hover ? 1.0 : 0.55);
+        border-color: root.accent.with-alpha(start-ta.has-hover || root.launcher-open ? 1.0 : 0.55);
         animate background { duration: 120ms; }
 
         Path {
+            transform-rotation: root.launcher-open ? 90deg : 0deg;
+            animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
             width: root.tile * 0.62;
             height: root.tile * 0.62;
             viewbox-width: 24;

@@ -19,8 +19,14 @@ pub struct Config {
     pub bar_color: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
+    /// The Windows key opens Resobar's launcher (false = Windows Start menu).
+    pub windows_key: bool,
     /// Pinned apps, left to right.
     pub pinned: Vec<Pinned>,
+    /// Apps pinned in the launcher (their "shell:AppsFolder\..." launch IDs).
+    /// Left out = start with the apps pinned to the taskbar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_pinned: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,6 +58,8 @@ impl Default for Config {
             accent: "#F5A524".into(),
             bar_color: "#0E121E".into(),
             clock_24h: false,
+            windows_key: true,
+            launcher_pinned: None,
             pinned: vec![Pinned {
                 name: "File Explorer".into(),
                 path: r"C:\Windows\explorer.exe".into(),
@@ -79,6 +87,7 @@ const HEADER: &str = "\
 # Resobar settings.
 # After editing, right-click an empty spot on the bar and choose \"Reload config\".
 #
+# windows_key: true = the Windows key opens Resobar's launcher
 # icon_size  : 32-72
 # corner     : 0.0 square, 0.3 rounded, 0.5 circle
 # colors     : \"#RRGGBB\"

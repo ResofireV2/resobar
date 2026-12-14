@@ -22,6 +22,60 @@ pub struct IconPixels {
     pub rgba: Vec<u8>,
 }
 
+impl IconPixels {
+    /// Shrinks the image so neither side exceeds `max` (box filter, keeps
+    /// transparency correct by weighting colors with alpha).
+    pub fn scaled_to(self, max: u32) -> IconPixels {
+        if self.width <= max && self.height <= max {
+            return self;
+        }
+        let scale = self.width.max(self.height) as f32 / max as f32;
+        let (w, h) = (
+            ((self.width as f32 / scale).round() as u32).max(1),
+            ((self.height as f32 / scale).round() as u32).max(1),
+        );
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (x0, x1) = (
+                    (x as f32 * scale) as u32,
+                    (((x + 1) as f32 * scale) as u32).min(self.width),
+                );
+                let (y0, y1) = (
+                    (y as f32 * scale) as u32,
+                    (((y + 1) as f32 * scale) as u32).min(self.height),
+                );
+                let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1.max(y0 + 1) {
+                    for sx in x0..x1.max(x0 + 1) {
+                        let i = ((sy * self.width + sx) * 4) as usize;
+                        let pa = self.rgba[i + 3] as u32;
+                        r += self.rgba[i] as u32 * pa;
+                        g += self.rgba[i + 1] as u32 * pa;
+                        b += self.rgba[i + 2] as u32 * pa;
+                        a += pa;
+                        n += 1;
+                    }
+                }
+                let o = ((y * w + x) * 4) as usize;
+                if let (Some(r), Some(g), Some(b)) =
+                    (r.checked_div(a), g.checked_div(a), b.checked_div(a))
+                {
+                    out[o] = r as u8;
+                    out[o + 1] = g as u8;
+                    out[o + 2] = b as u8;
+                }
+                out[o + 3] = (a / n.max(1)) as u8;
+            }
+        }
+        IconPixels {
+            width: w,
+            height: h,
+            rgba: out,
+        }
+    }
+}
+
 /// Best available icon for a file: 256px if the app ships one, else 48px.
 pub fn icon_for_file(path: &str) -> Option<IconPixels> {
     let index = system_icon_index(path)?;
