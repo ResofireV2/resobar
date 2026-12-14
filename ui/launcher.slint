@@ -105,12 +105,6 @@ export component Launcher inherits Window {
                             }
                         }
                     }
-                    if root.pinned.length == 0: Text {
-                        text: root.loading ? "Finding your apps…" : "Right-click any app (search for it, or open All apps) to pin it here.";
-                        wrap: word-wrap;
-                        font-size: 13px;
-                        color: #A4ADC2;
-                    }
                 }
 
                 // Search results
@@ -153,11 +147,6 @@ export component Launcher inherits Window {
                                 }
                             }
                         }
-                    }
-                    if root.results.length == 0: Text {
-                        text: root.loading ? "Finding your apps…" : "No apps match that search.";
-                        font-size: 14px;
-                        color: #A4ADC2;
                     }
                 }
             }

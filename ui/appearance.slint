@@ -24,7 +24,6 @@ export component Appearance inherits Window {
 
     // Colors
     in property <bool> match-wallpaper;
-    in property <string> wallpaper-note;
     in property <[Swatch]> bar-swatches;
     in property <[Swatch]> accent-swatches;
     in property <string> bar-name;
@@ -174,7 +173,7 @@ export component Appearance inherits Window {
                     alignment: start;
 
                     Rectangle {
-                        height: 64px;
+                        height: 52px;
                         border-radius: 14px;
                         border-width: 1px;
                         border-color: root.match-wallpaper ? root.accent.with-alpha(0.55) : #ffffff1a;
@@ -187,7 +186,6 @@ export component Appearance inherits Window {
                                 alignment: center;
                                 spacing: 3px;
                                 Text { text: "Match wallpaper"; font-size: 14px; font-weight: 600; color: #E8ECF5; }
-                                Text { text: root.wallpaper-note; font-size: 12px; color: #A4ADC2; }
                             }
                             Rectangle { horizontal-stretch: 1; }
                             Rectangle {

@@ -115,7 +115,6 @@ struct App {
     /// Colors taken from the wallpaper (bar, accent), once worked out.
     wall_colors: Cell<Option<(slint::Color, slint::Color)>>,
     wall_stamp: RefCell<Option<(std::path::PathBuf, std::time::SystemTime)>>,
-    wall_note: RefCell<String>,
     visible: RefCell<Vec<Popup>>,
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
@@ -199,7 +198,6 @@ pub fn main() {
         appearance_tab: Cell::new(0),
         wall_colors: Cell::new(None),
         wall_stamp: RefCell::new(None),
-        wall_note: RefCell::new(String::new()),
         visible: RefCell::new(Vec::new()),
         state: RefCell::new(BarState {
             cfg,
@@ -1543,15 +1541,6 @@ impl App {
                 .unwrap_or(0) as i32,
         );
         ui.set_match_wallpaper(cfg.match_wallpaper);
-        let note = self.wall_note.borrow().clone();
-        ui.set_wallpaper_note(
-            if cfg.match_wallpaper && !note.is_empty() {
-                note
-            } else {
-                "Pull the bar color and accent from your wallpaper".into()
-            }
-            .into(),
-        );
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
             palette
                 .iter()
@@ -1779,8 +1768,6 @@ impl App {
         }
         let stamp = wallpaper::stamp();
         if stamp.is_none() {
-            *self.wall_note.borrow_mut() = "Couldn't find your wallpaper image".into();
-            self.fill_appearance();
             return;
         }
         if *self.wall_stamp.borrow() == stamp {
@@ -1791,15 +1778,8 @@ impl App {
             let colors = wallpaper::thumbnail().map(|px| style::colors_from_pixels(&px));
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|a| {
-                    match colors {
-                        Some(c) => {
-                            a.wall_colors.set(Some(c));
-                            *a.wall_note.borrow_mut() =
-                                "Using colors from your current wallpaper".into();
-                        }
-                        None => {
-                            *a.wall_note.borrow_mut() = "Couldn't read your wallpaper image".into();
-                        }
+                    if let Some(c) = colors {
+                        a.wall_colors.set(Some(c));
                     }
                     a.apply_style();
                     a.fill_appearance();
@@ -1902,7 +1882,7 @@ impl App {
         let rows = n.min(9) as f32;
         let (w, h) = (
             (320.0 * s) as i32,
-            ((20.0 + 30.0 + rows * 46.0 + 30.0 + 8.0) * s) as i32,
+            ((20.0 + 30.0 + rows * 46.0 + 4.0) * s) as i32,
         );
         let (cx, _) = popup::cursor();
         let x = (cx - w / 2)
