@@ -1,14 +1,17 @@
 //! Pulling an app's own icon out of its .exe at high resolution.
 
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX, SHIL_EXTRALARGE, SHIL_JUMBO,
+    SHGetFileInfoW, SHGetImageList, SHParseDisplayName, SHFILEINFOW, SHGFI_PIDL,
+    SHGFI_SYSICONINDEX, SHIL_EXTRALARGE, SHIL_JUMBO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
@@ -34,14 +37,34 @@ pub fn icon_for_file(path: &str) -> Option<IconPixels> {
 
 fn system_icon_index(path: &str) -> Option<i32> {
     let mut info = SHFILEINFOW::default();
+    let size = std::mem::size_of::<SHFILEINFOW>() as u32;
     let ok = unsafe {
-        SHGetFileInfoW(
-            &HSTRING::from(path),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            Some(&mut info),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_SYSICONINDEX,
-        )
+        if path.to_lowercase().starts_with("shell:") {
+            // Store apps and other Shell items: go through their ID list.
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(&HSTRING::from(path), None, &mut pidl, 0, None).is_err()
+                || pidl.is_null()
+            {
+                return None;
+            }
+            let r = SHGetFileInfoW(
+                PCWSTR(pidl as *const u16),
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut info),
+                size,
+                SHGFI_SYSICONINDEX | SHGFI_PIDL,
+            );
+            CoTaskMemFree(Some(pidl as *const _));
+            r
+        } else {
+            SHGetFileInfoW(
+                &HSTRING::from(path),
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut info),
+                size,
+                SHGFI_SYSICONINDEX,
+            )
+        }
     };
     (ok != 0).then_some(info.iIcon)
 }
