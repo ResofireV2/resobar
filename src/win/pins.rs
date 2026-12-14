@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
-use windows::core::{Interface, HSTRING};
+use windows::core::{w, Interface, HSTRING};
 use windows::Win32::System::Com::{
     CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
 };
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 use crate::config::Pinned;
@@ -30,7 +31,7 @@ pub fn import_windows_pins() -> Vec<Pinned> {
                 .unwrap_or(false)
         })
         .collect();
-    links.sort();
+    sort_like_windows_taskbar(&mut links);
 
     links
         .into_iter()
@@ -71,5 +72,71 @@ fn resolve_shortcut(lnk: &str) -> Option<String> {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         let s = String::from_utf16_lossy(&buf[..len]);
         (!s.is_empty()).then_some(s)
+    }
+}
+
+/// Puts the shortcuts in the same left-to-right order as the Windows taskbar.
+///
+/// Windows keeps that order in a binary registry value ("Taskband\Favorites")
+/// that mentions each pinned shortcut's file name in sequence. We sort by
+/// where each name first appears in it; anything not found goes last,
+/// alphabetically.
+fn sort_like_windows_taskbar(links: &mut [std::path::PathBuf]) {
+    let blob = taskband_favorites().unwrap_or_default();
+    // The names are stored as UTF-16; decode at both byte alignments to be safe.
+    let texts: Vec<String> = (0..2)
+        .map(|align| {
+            let units: Vec<u16> = blob
+                .get(align..)
+                .unwrap_or(&[])
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            String::from_utf16_lossy(&units).to_lowercase()
+        })
+        .collect();
+    let position = |p: &std::path::PathBuf| -> usize {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        texts
+            .iter()
+            .filter_map(|t| t.find(&name))
+            .min()
+            .unwrap_or(usize::MAX)
+    };
+    links.sort_by(|a, b| position(a).cmp(&position(b)).then_with(|| a.cmp(b)));
+}
+
+fn taskband_favorites() -> Option<Vec<u8>> {
+    unsafe {
+        let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+        let mut size = 0u32;
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            w!("Favorites"),
+            RRF_RT_REG_BINARY,
+            None,
+            None,
+            Some(&mut size),
+        )
+        .ok()
+        .ok()?;
+        let mut buf = vec![0u8; size as usize];
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            w!("Favorites"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+        .ok()
+        .ok()?;
+        buf.truncate(size as usize);
+        Some(buf)
     }
 }

@@ -521,11 +521,13 @@ fn on_bar_menu(ui: &Bar, state: &Rc<RefCell<State>>) {
     const OPEN_CONFIG: u32 = 10;
     const RELOAD: u32 = 11;
     const EXIT: u32 = 12;
+    const REIMPORT: u32 = 13;
 
     let own = state.borrow().own;
     let items = [
         Item(OPEN_CONFIG, "Open config file"),
         Item(RELOAD, "Reload config"),
+        Item(REIMPORT, "Re-import Windows taskbar pins"),
         Separator,
         Item(EXIT, "Exit and restore Windows taskbar"),
     ];
@@ -544,6 +546,29 @@ fn on_bar_menu(ui: &Bar, state: &Rc<RefCell<State>>) {
             st.signature.clear();
             drop(st);
             refresh(state);
+        }
+        Some(REIMPORT) => {
+            let fresh = pins::import_windows_pins();
+            if !fresh.is_empty() {
+                let mut st = state.borrow_mut();
+                // Keep any custom icon/tint you'd already set for the same app.
+                let old = std::mem::take(&mut st.cfg.pinned);
+                st.cfg.pinned = fresh
+                    .into_iter()
+                    .map(|mut p| {
+                        if let Some(o) = old.iter().find(|o| o.path.eq_ignore_ascii_case(&p.path)) {
+                            p.icon = o.icon.clone();
+                            p.tint = o.tint.clone();
+                        }
+                        p
+                    })
+                    .collect();
+                st.cfg.save();
+                st.icons.clear();
+                st.signature.clear();
+                drop(st);
+                refresh(state);
+            }
         }
         Some(EXIT) => {
             let _ = slint::quit_event_loop();
