@@ -1,4 +1,4 @@
-# Resobar — v0.2 (stage 2: the launcher)
+# Resobar — v0.2.2 (stage 2: the launcher)
 
 A replacement for the Windows taskbar, built with Rust and Slint.
 
@@ -16,7 +16,7 @@ A replacement for the Windows taskbar, built with Rust and Slint.
 
 - Click the Start button, or tap the **Windows key**, to open the launcher. Windows-key shortcuts like Win+E and Win+Shift+S still work as usual.
 - Start typing to search every installed app, programs and Store apps alike. Use ↑/↓ to choose a result, Enter to launch it, and Esc to close the launcher.
-- The launcher shows your pinned apps until you type. At first these are the same as your taskbar pins. Right-click any app to pin it to, or unpin it from, the launcher or the taskbar.
+- The launcher shows the apps pinned to your **Windows Start menu**, in the same order, until you type. Right-click any app to pin it to, or unpin it from, the launcher or the taskbar. Once you change the launcher's pins yourself, Resobar keeps its own list (`launcher_pinned` in config.toml). Delete that line to go back to following the Start menu.
 - **All apps** opens a big grid of every installed app, with a filter box.
 - Clicking anywhere else closes the launcher.
 

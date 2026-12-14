@@ -3615,11 +3615,12 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resobar"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "toml 0.8.23",

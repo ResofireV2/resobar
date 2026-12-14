@@ -6,4 +6,5 @@ pub mod keyhook;
 pub mod pins;
 pub mod popup;
 pub mod shell;
+pub mod startpins;
 pub mod watchdog;

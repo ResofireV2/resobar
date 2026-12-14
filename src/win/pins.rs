@@ -247,7 +247,7 @@ unsafe fn take_string(p: *mut u16) -> String {
     s
 }
 
-fn resolve_shortcut(lnk: &str) -> Option<String> {
+pub fn resolve_shortcut(lnk: &str) -> Option<String> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;

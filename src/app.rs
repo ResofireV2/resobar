@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 use crate::config::{self, Config, Pinned};
 use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
+use crate::win::startpins::{self, StartPin};
 use crate::win::{apps, catalog, hotkey, icons, keyhook, pins, popup, shell, watchdog};
 use crate::{AllApps, AppItem, Bar, LaunchItem, Launcher, MenuItem, MenuWin};
 
@@ -97,6 +98,8 @@ struct App {
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
     catalog_loaded: Cell<bool>,
+    /// Apps pinned to the Windows Start menu (None until read, or if reading failed).
+    start_pins: RefCell<Option<Vec<StartPin>>>,
     /// Catalog indices currently shown in the launcher's pinned grid / results / All apps.
     shown_pinned: RefCell<Vec<usize>>,
     shown_results: RefCell<Vec<usize>>,
@@ -170,6 +173,7 @@ pub fn main() {
         }),
         catalog: RefCell::new(Vec::new()),
         catalog_loaded: Cell::new(false),
+        start_pins: RefCell::new(None),
         shown_pinned: RefCell::new(Vec::new()),
         shown_results: RefCell::new(Vec::new()),
         shown_all: RefCell::new(Vec::new()),
@@ -341,10 +345,11 @@ impl App {
             });
         }
 
-        // Find installed apps in the background.
+        // Find installed apps and the Start menu's pins in the background.
         std::thread::spawn(|| {
             let apps = catalog::load();
-            let _ = slint::invoke_from_event_loop(move || with_app(|a| a.set_catalog(apps)));
+            let start = startpins::read();
+            let _ = slint::invoke_from_event_loop(move || with_app(|a| a.set_catalog(apps, start)));
         });
 
         let mut timers = Vec::new();
@@ -750,7 +755,7 @@ impl App {
         let items = vec![
             item(OPEN_CONFIG, "Open config file"),
             item(RELOAD, "Reload config"),
-            item(REIMPORT, "Re-import Windows taskbar pins"),
+            item(REIMPORT, "Re-import Windows taskbar and Start pins"),
             item(DIAG, "Save diagnostics"),
             separator(),
             danger(EXIT, "Exit and restore Windows taskbar"),
@@ -771,6 +776,12 @@ impl App {
                     a.refresh();
                 }
                 REIMPORT => {
+                    std::thread::spawn(|| {
+                        let start = startpins::read();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_app(|a| *a.start_pins.borrow_mut() = start)
+                        });
+                    });
                     let fresh = pins::import_windows_pins();
                     if !fresh.is_empty() {
                         {
@@ -877,7 +888,8 @@ impl App {
     // App catalog
     // -----------------------------------------------------------------------
 
-    fn set_catalog(&self, apps: Vec<AppEntry>) {
+    fn set_catalog(&self, apps: Vec<AppEntry>, start: Option<Vec<StartPin>>) {
+        *self.start_pins.borrow_mut() = start;
         *self.catalog.borrow_mut() = apps
             .into_iter()
             .map(|a| CatalogApp {
@@ -927,16 +939,43 @@ impl App {
                 .collect(),
             None => {
                 let mut out = Vec::new();
-                for p in &st.cfg.pinned {
-                    if let Some(i) =
-                        catalog_index_for(&catalog, &p.name, p.launch.as_deref(), &p.path)
-                    {
+                let mut add = |i: Option<usize>| {
+                    if let Some(i) = i {
                         if !out.contains(&i) {
                             out.push(i);
                         }
                     }
-                    if out.len() == 12 {
-                        break;
+                };
+                match &*self.start_pins.borrow() {
+                    // Same apps, same order as the Windows Start menu.
+                    Some(start) => {
+                        for pin in start {
+                            add(match pin {
+                                StartPin::AppId(id) => {
+                                    let launch = format!(r"shell:AppsFolder\{id}");
+                                    catalog
+                                        .iter()
+                                        .position(|c| c.launch.eq_ignore_ascii_case(&launch))
+                                }
+                                StartPin::Shortcut { name, exe } => catalog_index_for(
+                                    &catalog,
+                                    name,
+                                    None,
+                                    exe.as_deref().unwrap_or(""),
+                                ),
+                            });
+                        }
+                    }
+                    // Couldn't read the Start menu: use the taskbar's pins instead.
+                    None => {
+                        for p in &st.cfg.pinned {
+                            add(catalog_index_for(
+                                &catalog,
+                                &p.name,
+                                p.launch.as_deref(),
+                                &p.path,
+                            ));
+                        }
                     }
                 }
                 out

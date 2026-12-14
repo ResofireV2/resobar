@@ -1,6 +1,6 @@
 [package]
 name = "resobar"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Resobar — a custom Windows taskbar replacement"
 
@@ -9,6 +9,7 @@ slint = { version = "1.19", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+serde_json = "1"
 chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies.windows]
