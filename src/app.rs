@@ -11,8 +11,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
 };
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 use crate::config::{self, Config, Pinned};
 use crate::win::{apps, hotkey, icons, menu, pins, shell, watchdog};
@@ -63,25 +65,78 @@ pub fn main() {
         _ => {}
     }
 
+    // Any crash from here on shows a message and is logged, instead of
+    // vanishing silently (release builds have no console).
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore();
+        report_error(&format!(
+            "Resobar crashed and restored the Windows taskbar.\n\n{info}"
+        ));
+        default_hook(info);
+    }));
+
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
     let cfg = Config::load_or_create(pins::import_windows_pins);
-    let ui = Bar::new().expect("couldn't create the bar window");
+    let ui = Bar::new().unwrap_or_else(|e| fail(&format!("Couldn't create the bar window: {e}")));
     apply_style(&ui, &cfg);
-    ui.show().expect("couldn't show the bar window");
-    let own = window_handle(&ui);
+    ui.show()
+        .unwrap_or_else(|e| fail(&format!("Couldn't show the bar window: {e}")));
 
-    // Take over from the Windows taskbar. From here on, every way out restores it.
+    // Emergency exit hotkey (works even if the bar is frozen).
+    hotkey::spawn_emergency_exit(|| {
+        let _ = slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        });
+    });
+
+    // The native window only exists once the event loop is running, so the
+    // take-over happens from inside the loop, as soon as the window is there.
+    let running: Rc<RefCell<Vec<Timer>>> = Rc::new(RefCell::new(Vec::new()));
+    let starter = Timer::default();
+    {
+        let weak = ui.as_weak();
+        let running = running.clone();
+        let cfg = RefCell::new(Some(cfg));
+        let attempts = std::cell::Cell::new(0u32);
+        starter.start(TimerMode::Repeated, Duration::from_millis(20), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !running.borrow().is_empty() {
+                return; // already started
+            }
+            match window_handle(&ui) {
+                Some(own) => {
+                    if let Some(cfg) = cfg.borrow_mut().take() {
+                        *running.borrow_mut() = start(&ui, own, cfg);
+                    }
+                }
+                None => {
+                    attempts.set(attempts.get() + 1);
+                    if attempts.get() > 250 {
+                        report_error("Resobar couldn't get its window from Windows after 5 seconds, so it's closing. The Windows taskbar was not changed.");
+                        let _ = slint::quit_event_loop();
+                    }
+                }
+            }
+        });
+    }
+
+    let _ = slint::run_event_loop_until_quit();
+    drop(starter);
+    running.borrow_mut().clear();
+    restore();
+}
+
+/// Takes over from the Windows taskbar and starts everything. Returns the
+/// timers, which must stay alive while the bar runs.
+fn start(ui: &Bar, own: isize, cfg: Config) -> Vec<Timer> {
+    // From here on, every way out restores the Windows taskbar.
     PREV_STATE.store(shell::hide_windows_taskbar(), Ordering::SeqCst);
     TOOK_OVER.store(true, Ordering::SeqCst);
     watchdog::spawn(PREV_STATE.load(Ordering::SeqCst));
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore();
-        default_hook(info);
-    }));
     shell::become_appbar(HWND(own as *mut _), bar_height(&cfg));
 
     let model = Rc::new(VecModel::<AppItem>::default());
@@ -160,15 +215,37 @@ pub fn main() {
     }
     ui.on_start_clicked(apps::open_windows_start);
 
-    // Emergency exit hotkey (works even if the bar is frozen).
-    hotkey::spawn_emergency_exit(|| {
-        let _ = slint::invoke_from_event_loop(|| {
-            let _ = slint::quit_event_loop();
-        });
-    });
+    vec![poll, clock, guard]
+}
 
-    let _ = slint::run_event_loop_until_quit();
-    restore();
+/// Shows an error box and appends it to %APPDATA%\Resobar\resobar.log.
+fn report_error(message: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(config::dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config::dir().join("resobar.log"))
+    {
+        let _ = writeln!(
+            f,
+            "[{}] {message}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        );
+    }
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            w!("Resobar"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+fn fail(message: &str) -> ! {
+    report_error(message);
+    std::process::exit(1);
 }
 
 /// Undo everything, in reverse order. Safe to call more than once.
@@ -179,11 +256,12 @@ fn restore() {
     }
 }
 
-fn window_handle(ui: &Bar) -> isize {
+/// The bar's native window handle, once Windows has created it.
+fn window_handle(ui: &Bar) -> Option<isize> {
     let handle = ui.window().window_handle();
     match handle.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-        _ => panic!("expected a Win32 window"),
+        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+        _ => None,
     }
 }
 
