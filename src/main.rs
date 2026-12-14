@@ -5,6 +5,7 @@
 #[cfg(windows)]
 mod app;
 mod config;
+mod style;
 #[cfg(windows)]
 mod win;
 

@@ -15,23 +15,112 @@ export struct MenuItem {
     kind: string,
 }
 
-export component AppIcon inherits Rectangle {
-    in property <LaunchItem> item;
+// A start-button icon: up to two SVG-style paths on a 24x24 grid.
+export struct Glyph {
+    d1: string,
+    fill1: color,
+    stroke1: color,
+    w1: float,
+    d2: string,
+    fill2: color,
+    stroke2: color,
+    w2: float,
+}
+
+export struct Swatch {
+    color: color,
+    name: string,
+    selected: bool,
+}
+
+export component StartGlyph inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <length> size: 24px;
+    width: size;
+    height: size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph.d1;
+        fill: root.glyph.fill1;
+        stroke: root.glyph.stroke1;
+        stroke-width: root.glyph.w1 * root.size / 24;
+    }
+    if root.glyph.d2 != "": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph.d2;
+        fill: root.glyph.fill2;
+        stroke: root.glyph.stroke2;
+        stroke-width: root.glyph.w2 * root.size / 24;
+    }
+}
+
+// The background of an icon tile in the chosen shape:
+// "rounded", "circle", "square", "hexagon" or "leaf". Children sit centered on top.
+export component TileShape inherits Rectangle {
+    in property <string> shape: "rounded";
     in property <length> size: 48px;
-    in property <float> corner: 0.3;
+    in property <brush> fill: #ffffff0f;
+    in property <brush> edge: #ffffff14;
+    in property <length> edge-width: 1px;
 
     width: size;
     height: size;
-    border-radius: size * corner;
-    background: #ffffff0f;
-    border-width: 1px;
-    border-color: #ffffff14;
 
+    property <length> big: root.shape == "circle" || root.shape == "leaf" ? size / 2 : (root.shape == "square" ? size * 0.12 : size * 0.3);
+    property <length> small: root.shape == "leaf" ? size * 0.14 : big;
+
+    if root.shape != "hexagon": Rectangle {
+        width: root.size;
+        height: root.size;
+        background: root.fill;
+        border-width: root.edge-width;
+        border-color: root.edge;
+        border-top-left-radius: root.big;
+        border-bottom-right-radius: root.big;
+        border-top-right-radius: root.small;
+        border-bottom-left-radius: root.small;
+    }
+    if root.shape == "hexagon": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M25 3L75 3L100 50L75 97L25 97L0 50Z";
+        fill: root.fill;
+        stroke: root.edge;
+        stroke-width: root.edge-width;
+    }
+    @children
+}
+
+export component AppIcon inherits Rectangle {
+    in property <LaunchItem> item;
+    in property <length> size: 48px;
+    in property <string> shape: "rounded";
+    // Recolors every icon (Mono / Accent styles); transparent = original colors.
+    in property <color> icon-tint: transparent;
+
+    width: size;
+    height: size;
+
+    TileShape {
+        shape: root.shape;
+        size: root.size;
+        fill: #ffffff0f;
+        edge: #ffffff14;
+    }
     if item.has-icon: Image {
         source: item.icon;
-        width: parent.width * 0.74;
-        height: parent.height * 0.74;
+        width: root.size * 0.74;
+        height: root.size * 0.74;
         image-fit: contain;
+        colorize: root.icon-tint;
     }
     if !item.has-icon: Text {
         text: item.letter;

@@ -1,10 +1,14 @@
 pub mod apps;
+pub mod audio;
 pub mod catalog;
+pub mod colorpick;
 pub mod hotkey;
 pub mod icons;
 pub mod keyhook;
+pub mod network;
 pub mod pins;
 pub mod popup;
 pub mod shell;
 pub mod startpins;
+pub mod wallpaper;
 pub mod watchdog;

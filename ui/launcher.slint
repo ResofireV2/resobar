@@ -11,7 +11,8 @@ export component Launcher inherits Window {
 
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
-    in property <float> corner: 0.3;
+    in property <string> shape: "rounded";
+    in property <color> icon-tint: transparent;
     in property <[LaunchItem]> pinned;
     in property <[LaunchItem]> results;
     in property <bool> loading;
@@ -81,7 +82,8 @@ export component Launcher inherits Window {
                                 y: 12px;
                                 item: item;
                                 size: 50px;
-                                corner: root.corner;
+                                shape: root.shape;
+                                icon-tint: root.icon-tint;
                             }
                             Text {
                                 y: 70px;
@@ -130,7 +132,8 @@ export component Launcher inherits Window {
                                 y: (parent.height - self.height) / 2;
                                 item: item;
                                 size: 36px;
-                                corner: root.corner;
+                                shape: root.shape;
+                                icon-tint: root.icon-tint;
                             }
                             Text {
                                 text: item.name;

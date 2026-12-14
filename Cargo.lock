@@ -2184,6 +2184,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -3615,9 +3616,10 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resobar"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "chrono",
+ "image",
  "raw-window-handle",
  "serde",
  "serde_json",

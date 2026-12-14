@@ -1,0 +1,80 @@
+import { Slider } from "controls.slint";
+
+// Volume popup: mute button, slider, percentage.
+export component VolumePopup inherits Window {
+    title: "Resobar Volume";
+    no-frame: true;
+    always-on-top: true;
+    width: 340px;
+    height: 118px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <float> volume: 0.5;
+    in property <bool> muted;
+    callback set-volume(float);
+    callback toggle-mute();
+    callback open-settings();
+    callback dismiss();
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            if (ev.text == Key.LeftArrow || ev.text == Key.DownArrow) { root.set-volume(Math.max(0, root.volume - 0.02)); return accept; }
+            if (ev.text == Key.RightArrow || ev.text == Key.UpArrow) { root.set-volume(Math.min(1, root.volume + 0.02)); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 11px;
+                    background: root.muted ? root.accent.with-alpha(0.2) : (mta.has-hover ? #ffffff14 : #ffffff0a);
+                    Path {
+                        width: 20px;
+                        height: 20px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.muted ? root.accent : #E8ECF5;
+                        stroke-width: 1.9px;
+                        fill: transparent;
+                        commands: root.muted ? "M4 9h4l5-4v14l-5-4H4zM16 9.5l5 5M21 9.5l-5 5" : "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9";
+                    }
+                    mta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-mute(); } }
+                }
+                Slider {
+                    y: 6px;
+                    horizontal-stretch: 1;
+                    accent: root.muted ? #8B94AA : root.accent;
+                    value: root.volume;
+                    changed(v) => { root.set-volume(v); }
+                }
+                Text {
+                    width: 44px;
+                    text: Math.round(root.volume * 100) + "%";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: #E8ECF5;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Sound settings";
+                    font-size: 13px;
+                    color: sta.has-hover ? root.accent : #A4ADC2;
+                    sta := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
+                }
+            }
+        }
+    }
+}

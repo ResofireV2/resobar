@@ -11,8 +11,14 @@ use std::path::PathBuf;
 pub struct Config {
     /// Icon size in logical pixels (32–72). Tiles are 14px larger.
     pub icon_size: f32,
-    /// Corner roundness: 0.0 = square, 0.3 = rounded square, 0.5 = circle.
-    pub corner: f32,
+    /// Tile shape: rounded, circle, square, hexagon or leaf.
+    pub shape: String,
+    /// Icon style: color (original), mono (white) or accent.
+    pub icon_style: String,
+    /// Start button icon: spark, constellation, orbit, bloom, compass or bolt.
+    pub start_icon: String,
+    /// Take the bar color and accent from the desktop wallpaper.
+    pub match_wallpaper: bool,
     /// Accent color (Start button, focus marker, top glow).
     pub accent: String,
     /// Bar background color.
@@ -54,7 +60,10 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             icon_size: 46.0,
-            corner: 0.3,
+            shape: "rounded".into(),
+            icon_style: "color".into(),
+            start_icon: "spark".into(),
+            match_wallpaper: false,
             accent: "#F5A524".into(),
             bar_color: "#0E121E".into(),
             clock_24h: false,
@@ -88,8 +97,13 @@ const HEADER: &str = "\
 # After editing, right-click an empty spot on the bar and choose \"Reload config\".
 #
 # windows_key: true = the Windows key opens Resobar's launcher
+# Most of these are easier to change in the Appearance window
+# (right-click the bar, or Settings in the launcher).
+#
 # icon_size  : 32-72
-# corner     : 0.0 square, 0.3 rounded, 0.5 circle
+# shape      : rounded, circle, square, hexagon, leaf
+# icon_style : color, mono, accent
+# start_icon : spark, constellation, orbit, bloom, compass, bolt
 # colors     : \"#RRGGBB\"
 #
 # Each [[pinned]] app needs a name and a path to its .exe.
@@ -131,7 +145,12 @@ impl Config {
 
     fn clamped(mut self) -> Self {
         self.icon_size = self.icon_size.clamp(32.0, 72.0);
-        self.corner = self.corner.clamp(0.0, 0.5);
+        if !crate::style::SHAPES.contains(&self.shape.as_str()) {
+            self.shape = "rounded".into();
+        }
+        if !crate::style::STYLES.contains(&self.icon_style.as_str()) {
+            self.icon_style = "color".into();
+        }
         self
     }
 }

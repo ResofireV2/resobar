@@ -1,4 +1,4 @@
-# Resobar — v0.2.2 (stage 2: the launcher)
+# Resobar — v0.3 (stage 3a: appearance, network and volume)
 
 A replacement for the Windows taskbar, built with Rust and Slint.
 
@@ -11,6 +11,20 @@ A replacement for the Windows taskbar, built with Rust and Slint.
 - Right-click an icon for: Open new window, Close window, and Pin or Unpin.
 - Right-click an empty spot on the bar for the config options and **Exit and restore Windows taskbar**.
 - The bar gets out of the way of full-screen games and videos.
+
+**The right side**
+
+- **Network:** shows whether you're online. A yellow mark means you're connected without internet, and a red slash means you're disconnected. Click it to open Windows' network settings.
+- **Volume:** the icon shows the current level. Scroll over it to change the volume, or click it for a slider with mute and a link to sound settings.
+- **Clock:** the time and date.
+
+**Appearance**
+
+Open it by right-clicking an empty spot on the bar and choosing **Appearance…**, or with **Settings** in the launcher. Every change applies immediately and is saved.
+
+- **Icons tab:** icon size (32–72 px), start icon (Spark, Constellation, Orbit, Bloom, Compass, Bolt), icon shape (rounded, circle, square, hexagon, leaf; the Start button and the launcher follow it too), and icon style (Color, Mono for white silhouettes, or Accent).
+- **Colors tab:** bar color and accent, each with 12 presets plus **Custom…**, which opens the Windows color picker. **Match wallpaper** takes both colors from your desktop wallpaper and updates them when the wallpaper changes.
+- **Open config file** for anything advanced, and **Exit Resobar**.
 
 **The launcher**
 
@@ -53,7 +67,10 @@ The settings file is `%APPDATA%\Resobar\config.toml`. Right-click the bar and ch
 
 ```toml
 icon_size = 46          # 32–72
-corner = 0.3            # 0.0 square, 0.3 rounded, 0.5 circle
+shape = "rounded"       # rounded, circle, square, hexagon, leaf
+icon_style = "color"    # color, mono, accent
+start_icon = "spark"    # spark, constellation, orbit, bloom, compass, bolt
+match_wallpaper = false
 accent = "#F5A524"
 bar_color = "#0E121E"
 clock_24h = false
@@ -77,7 +94,7 @@ tint = "#72DE90"                          # optional recolor for single-color SV
 These are planned for later stages:
 
 - The bar is on the **primary monitor only**. Taskbars on other monitors stay as Windows' own.
-- **System tray, network, volume, and appearance settings** (shapes, colors, wallpaper matching) are stage 3.
+- The **system tray** (apps running in the background) is stage 3b.
 - **Choosing a custom icon per app** from inside Resobar is stage 4. For now, set `icon` in config.toml.
 - The **window list is checked 4 times a second**. Event hooks replace that polling later.
 - If the Windows key ever misbehaves, set `windows_key = false` in config.toml and restart Resobar. The Start button still opens the launcher.
@@ -90,9 +107,13 @@ ui/bar.slint         the bar
 ui/launcher.slint    the Start launcher
 ui/allapps.slint     the All apps grid
 ui/menu.slint        right-click menus
+ui/appearance.slint  the Appearance window
+ui/volume.slint      the volume popup
+ui/controls.slint    sliders, toggles, color dots
 ui/common.slint      shared pieces (app icons, search box)
 src/app.rs           startup, the bar, launcher, menus, shutdown
 src/config.rs        config.toml
+src/style.rs         start icons, shapes, palettes, wallpaper colors
 src/win/shell.rs     hiding/restoring the Windows taskbar, app-bar docking
 src/win/apps.rs      finding windows (incl. Store apps), launching, switching
 src/win/catalog.rs   the list of every installed app
@@ -102,5 +123,9 @@ src/win/popup.rs     placing popups, focus, click-away closing
 src/win/keyhook.rs   the Windows key
 src/win/hotkey.rs    Ctrl+Alt+Shift+T
 src/win/watchdog.rs  crash safety net
+src/win/audio.rs     speaker volume and mute
+src/win/network.rs   online / offline
+src/win/wallpaper.rs reading the desktop wallpaper
+src/win/colorpick.rs the Windows color picker
 icons/               your Envelop, Narraloom and Gantry icons (use with `icon` + `tint`)
 ```

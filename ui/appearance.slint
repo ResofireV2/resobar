@@ -1,0 +1,273 @@
+import { Glyph, StartGlyph, TileShape, Swatch, TextButton } from "common.slint";
+import { Slider, Segment, ChoiceBox, SwatchDot } from "controls.slint";
+
+// Appearance settings. Every change applies to the bar right away.
+export component Appearance inherits Window {
+    title: "Resobar Appearance";
+    no-frame: true;
+    always-on-top: true;
+    width: 560px;
+    height: 600px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <int> tab; // 0 = Icons, 1 = Colors
+
+    // Icons
+    in property <float> icon-size: 46;
+    in property <[Glyph]> start-options;
+    in property <int> start-index;
+    in property <[string]> shapes;
+    in property <int> shape-index;
+    in property <int> style-index; // 0 Color, 1 Mono, 2 Accent
+
+    // Colors
+    in property <bool> match-wallpaper;
+    in property <string> wallpaper-note;
+    in property <[Swatch]> bar-swatches;
+    in property <[Swatch]> accent-swatches;
+    in property <string> bar-name;
+    in property <string> accent-name;
+
+    callback pick-tab(int);
+    callback set-icon-size(float);
+    callback pick-start(int);
+    callback pick-shape(int);
+    callback pick-style(int);
+    callback toggle-match();
+    callback pick-bar(int);
+    callback pick-accent(int);
+    callback custom-bar();
+    callback custom-accent();
+    callback open-config();
+    callback exit-app();
+    callback close-window();
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.close-window(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 18px;
+
+            // Header
+            HorizontalLayout {
+                Text {
+                    text: "Appearance";
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: #E8ECF5;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 10px;
+                    background: xta.has-hover ? #ffffff14 : transparent;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: #E8ECF5;
+                        stroke-width: 2.2px;
+                        commands: "M6 6L18 18M18 6L6 18";
+                    }
+                    xta := TouchArea { mouse-cursor: pointer; clicked => { root.close-window(); } }
+                }
+            }
+
+            // Tabs
+            Rectangle {
+                height: 44px;
+                border-radius: 12px;
+                background: #ffffff0a;
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 4px;
+                    Segment { horizontal-stretch: 1; label: "Icons"; selected: root.tab == 0; accent: root.accent; clicked => { root.pick-tab(0); } }
+                    Segment { horizontal-stretch: 1; label: "Colors"; selected: root.tab == 1; accent: root.accent; clicked => { root.pick-tab(1); } }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                // ---- Icons tab
+                if root.tab == 0: VerticalLayout {
+                    spacing: 22px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Text { text: "Icon size"; font-size: 13px; color: #A4ADC2; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: Math.round(root.icon-size) + " px"; font-size: 13px; color: #E8ECF5; }
+                        }
+                        Slider {
+                            accent: root.accent;
+                            value: (root.icon-size - 32) / 40;
+                            changed(v) => { root.set-icon-size(32 + Math.round(v * 20) * 2); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Start icon"; font-size: 13px; color: #A4ADC2; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for g[i] in root.start-options: ChoiceBox {
+                                selected: i == root.start-index;
+                                accent: root.accent;
+                                clicked => { root.pick-start(i); }
+                                StartGlyph { glyph: g; size: 26px; }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Icon shape"; font-size: 13px; color: #A4ADC2; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for s[i] in root.shapes: ChoiceBox {
+                                selected: i == root.shape-index;
+                                accent: root.accent;
+                                clicked => { root.pick-shape(i); }
+                                TileShape { shape: s; size: 26px; fill: root.accent; edge: transparent; edge-width: 0px; }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Icon style"; font-size: 13px; color: #A4ADC2; }
+                        Rectangle {
+                            height: 44px;
+                            width: 300px;
+                            border-radius: 12px;
+                            background: #ffffff0a;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; label: "Color"; selected: root.style-index == 0; accent: root.accent; clicked => { root.pick-style(0); } }
+                                Segment { horizontal-stretch: 1; label: "Mono"; selected: root.style-index == 1; accent: root.accent; clicked => { root.pick-style(1); } }
+                                Segment { horizontal-stretch: 1; label: "Accent"; selected: root.style-index == 2; accent: root.accent; clicked => { root.pick-style(2); } }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Colors tab
+                if root.tab == 1: VerticalLayout {
+                    spacing: 22px;
+                    alignment: start;
+
+                    Rectangle {
+                        height: 64px;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: root.match-wallpaper ? root.accent.with-alpha(0.55) : #ffffff1a;
+                        background: root.match-wallpaper ? root.accent.with-alpha(0.08) : #ffffff06;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                Text { text: "Match wallpaper"; font-size: 14px; font-weight: 600; color: #E8ECF5; }
+                                Text { text: root.wallpaper-note; font-size: 12px; color: #A4ADC2; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 44px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: root.match-wallpaper ? root.accent : #ffffff2e;
+                                Rectangle {
+                                    x: root.match-wallpaper ? parent.width - self.width - 3px : 3px;
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 9px;
+                                    background: #ffffff;
+                                    animate x { duration: 150ms; }
+                                }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-match(); } }
+                    }
+
+                    VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Bar color"; font-size: 13px; color: #A4ADC2; vertical-alignment: center; }
+                            Text { text: root.bar-name; font-size: 13px; color: #E8ECF5; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            TextButton { label: "Custom…"; clicked => { root.custom-bar(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for s[i] in root.bar-swatches: SwatchDot {
+                                swatch: s.color;
+                                selected: s.selected;
+                                clicked => { root.pick-bar(i); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Accent"; font-size: 13px; color: #A4ADC2; vertical-alignment: center; }
+                            Text { text: root.accent-name; font-size: 13px; color: #E8ECF5; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            TextButton { label: "Custom…"; clicked => { root.custom-accent(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for s[i] in root.accent-swatches: SwatchDot {
+                                swatch: s.color;
+                                selected: s.selected;
+                                clicked => { root.pick-accent(i); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer
+            Rectangle { height: 1px; background: #ffffff14; }
+            HorizontalLayout {
+                spacing: 10px;
+                TextButton { label: "Open config file"; clicked => { root.open-config(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    height: 40px;
+                    width: et.preferred-width + 28px;
+                    border-radius: 11px;
+                    background: eta.has-hover ? #FF8A7322 : transparent;
+                    border-width: 1px;
+                    border-color: #FF8A7355;
+                    et := Text { text: "Exit Resobar"; font-size: 14px; font-weight: 500; color: #FF9B8A; }
+                    eta := TouchArea { mouse-cursor: pointer; clicked => { root.exit-app(); } }
+                }
+            }
+        }
+    }
+}

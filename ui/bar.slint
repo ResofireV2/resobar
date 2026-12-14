@@ -1,4 +1,5 @@
 // The bar itself. Everything visual lives here; Rust feeds it data.
+import { Glyph, StartGlyph, TileShape } from "common.slint";
 
 export struct AppItem {
     name: string,
@@ -14,36 +15,34 @@ export struct AppItem {
 component AppTile inherits Rectangle {
     in property <AppItem> item;
     in property <length> tile;
-    in property <float> corner;
+    in property <string> shape;
     in property <color> accent;
+    in property <color> icon-tint;
     callback clicked();
     callback menu();
 
     width: tile;
     height: tile + 14px;
 
-    tile-box := Rectangle {
+    tile-box := TileShape {
         x: 0;
         y: ta.has-hover ? 2px : 6px;
-        width: tile;
-        height: tile;
-        border-radius: tile * corner;
-        background: item.focused ? #ffffff1c : (ta.has-hover ? #ffffff18 : #ffffff0d);
-        border-width: 1px;
-        border-color: item.focused ? accent.with-alpha(0.7) : #ffffff1a;
+        shape: root.shape;
+        size: root.tile;
+        fill: item.focused ? #ffffff1c : (ta.has-hover ? #ffffff18 : #ffffff0d);
+        edge: item.focused ? root.accent.with-alpha(0.7) : #ffffff1a;
         animate y { duration: 150ms; easing: ease-out; }
-        animate background { duration: 120ms; }
 
         if item.has-icon: Image {
             source: item.icon;
-            width: tile * 0.7;
-            height: tile * 0.7;
+            width: root.tile * 0.7;
+            height: root.tile * 0.7;
             image-fit: contain;
-            colorize: item.has-tint ? item.tint : transparent;
+            colorize: item.has-tint ? item.tint : root.icon-tint;
         }
         if !item.has-icon: Text {
             text: item.letter;
-            font-size: tile * 0.4;
+            font-size: root.tile * 0.4;
             font-weight: 700;
             color: #E8ECF5;
         }
@@ -51,12 +50,12 @@ component AppTile inherits Rectangle {
 
     // Running / focused indicator under the tile.
     Rectangle {
-        y: tile + 6px + 2px;
+        y: root.tile + 6px + 2px;
         height: 3px;
         width: item.focused ? 22px : (item.running ? 8px : 0px);
-        x: (tile - self.width) / 2;
+        x: (root.tile - self.width) / 2;
         border-radius: 1.5px;
-        background: item.focused ? accent : #E8ECF5b0;
+        background: item.focused ? root.accent : #E8ECF5b0;
         animate width { duration: 180ms; easing: ease-out; }
     }
 
@@ -71,6 +70,51 @@ component AppTile inherits Rectangle {
     }
 }
 
+// A small round-cornered icon button for the right side of the bar.
+component TrayButton inherits Rectangle {
+    in property <string> commands;
+    in property <string> overlay;
+    in property <color> ink: #C9D1E3;
+    in property <color> overlay-color: #FF8A73;
+    in property <string> tooltip;
+    callback clicked();
+    callback scrolled(length);
+
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+
+    Path {
+        width: 24px;
+        height: 24px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        stroke: root.ink;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+    if root.overlay != "": Path {
+        width: 24px;
+        height: 24px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.overlay;
+        stroke: root.overlay-color;
+        stroke-width: 2.2px;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        scroll-event(ev) => {
+            root.scrolled(ev.delta-y);
+            return accept;
+        }
+    }
+}
+
 export component Bar inherits Window {
     title: "Resobar";
     no-frame: true;
@@ -78,17 +122,27 @@ export component Bar inherits Window {
 
     in property <[AppItem]> apps;
     in property <length> icon-size: 46px;
-    in property <float> corner: 0.3;
+    in property <string> shape: "rounded";
+    in property <color> icon-tint: transparent;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
+    in property <Glyph> start-glyph;
+    in property <float> start-turn: 90;
     in property <string> time-text: "3:39 PM";
     in property <string> date-text: "Sun, Dec 13";
     in property <bool> launcher-open;
+    // 0 = disconnected, 1 = connected without internet, 2 = online
+    in property <int> net-state: 2;
+    in property <float> volume: 0.5;
+    in property <bool> muted;
 
     callback app-clicked(int);
     callback app-menu(int);
     callback bar-menu();
     callback start-clicked();
+    callback net-clicked();
+    callback volume-clicked();
+    callback volume-scrolled(float);
 
     property <length> tile: icon-size + 14px;
     property <length> gap: 6px;
@@ -113,27 +167,21 @@ export component Bar inherits Window {
         opacity: 0.6;
     }
 
-    // Start button (week 1: opens the Windows Start menu until our launcher exists).
-    start := Rectangle {
+    // Start button: same shape as the app icons.
+    TileShape {
         x: 14px;
         y: 6px;
-        width: root.tile;
-        height: root.tile;
-        border-radius: root.tile * root.corner;
-        background: root.launcher-open ? root.accent.with-alpha(0.26) : (start-ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
-        border-width: 1.5px;
-        border-color: root.accent.with-alpha(start-ta.has-hover || root.launcher-open ? 1.0 : 0.55);
-        animate background { duration: 120ms; }
+        shape: root.shape;
+        size: root.tile;
+        fill: root.launcher-open ? root.accent.with-alpha(0.26) : (start-ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
+        edge: root.accent.with-alpha(start-ta.has-hover || root.launcher-open ? 1.0 : 0.55);
+        edge-width: 1.5px;
 
-        Path {
-            transform-rotation: root.launcher-open ? 90deg : 0deg;
+        StartGlyph {
+            glyph: root.start-glyph;
+            size: root.tile * 0.62;
+            transform-rotation: root.launcher-open ? root.start-turn * 1deg : 0deg;
             animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
-            width: root.tile * 0.62;
-            height: root.tile * 0.62;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            fill: root.accent;
-            commands: "M11 3c.8 5 2.2 6.3 7 7-4.8.8-6.2 2-7 7-.8-5-2.2-6.2-7-7 4.8-.7 6.2-2 7-7z M18.5 15c.3 1.7.8 2.2 2.5 2.5-1.7.3-2.2.8-2.5 2.5-.3-1.7-.8-2.2-2.5-2.5 1.7-.3 2.2-.8 2.5-2.5z";
         }
 
         start-ta := TouchArea {
@@ -142,7 +190,6 @@ export component Bar inherits Window {
         }
     }
 
-    // App tiles, centered.
     // The layout spans the whole bar and centers its tiles itself.
     HorizontalLayout {
         x: 0;
@@ -155,36 +202,63 @@ export component Bar inherits Window {
         for item[i] in root.apps: AppTile {
             item: item;
             tile: root.tile;
-            corner: root.corner;
+            shape: root.shape;
             accent: root.accent;
+            icon-tint: root.icon-tint;
             clicked => { root.app-clicked(i); }
             menu => { root.app-menu(i); }
         }
     }
 
-    // Clock on the right, in a fixed-width box so it can't drift off-screen.
+    // Right side: network, volume, clock.
     Rectangle {
         x: root.width - self.width - 18px;
         y: 0;
-        width: 150px;
+        width: 240px;
         height: root.height;
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 1px;
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
 
-            Text {
-                text: root.time-text;
-                font-size: 14px;
-                font-weight: 600;
-                color: #E8ECF5;
-                horizontal-alignment: right;
+            TrayButton {
+                y: (root.height - self.height) / 2;
+                // Ethernet jack
+                commands: "M4 5h16v14H4zM8 19v-5h2v-2h4v2h2v5";
+                ink: root.net-state == 2 ? #C9D1E3 : #8B94AA;
+                overlay: root.net-state == 0 ? "M4 4L20 20" : (root.net-state == 1 ? "M19 14v4M19 21h.01" : "");
+                overlay-color: root.net-state == 0 ? #FF8A73 : #FFB54D;
+                clicked => { root.net-clicked(); }
             }
-            Text {
-                text: root.date-text;
-                font-size: 12px;
-                color: #A4ADC2;
-                horizontal-alignment: right;
+            TrayButton {
+                y: (root.height - self.height) / 2;
+                commands: root.muted || root.volume < 0.01
+                    ? "M4 9h4l5-4v14l-5-4H4z"
+                    : (root.volume < 0.34 ? "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4"
+                    : (root.volume < 0.67 ? "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9"
+                    : "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9M20.5 5a9.5 9.5 0 0 1 0 14"));
+                overlay: root.muted || root.volume < 0.01 ? "M16 9.5l5 5M21 9.5l-5 5" : "";
+                clicked => { root.volume-clicked(); }
+                scrolled(dy) => { root.volume-scrolled(dy / 1px); }
+            }
+            Rectangle { width: 8px; }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.time-text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: #E8ECF5;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: root.date-text;
+                    font-size: 12px;
+                    color: #A4ADC2;
+                    horizontal-alignment: right;
+                }
             }
         }
     }

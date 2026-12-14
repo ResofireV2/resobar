@@ -1,0 +1,101 @@
+// Small controls used by the settings and volume windows.
+
+// A horizontal slider. `value` runs 0..1.
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <color> accent: #F5A524;
+    callback changed(float);
+
+    height: 28px;
+    min-width: 80px;
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 6px;
+        border-radius: 3px;
+        background: #ffffff1f;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.width * clamp(root.value, 0, 1);
+        height: 6px;
+        border-radius: 3px;
+        background: root.accent;
+    }
+    Rectangle {
+        x: root.width * clamp(root.value, 0, 1) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #ffffff;
+        border-width: 3px;
+        border-color: root.accent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.changed(clamp(self.mouse-x / self.width, 0, 1));
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.changed(clamp(self.mouse-x / self.width, 0, 1));
+            }
+        }
+        scroll-event(ev) => {
+            root.changed(clamp(root.value + (ev.delta-y > 0 ? 0.02 : -0.02), 0, 1));
+            return accept;
+        }
+    }
+}
+
+// One option in a row of choices (text).
+export component Segment inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <color> accent: #F5A524;
+    callback clicked();
+    height: 36px;
+    min-width: t.preferred-width + 26px;
+    border-radius: 9px;
+    background: root.selected ? root.accent : (ta.has-hover ? #ffffff10 : transparent);
+    t := Text {
+        text: root.label;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.selected ? #1A1206 : #C9D1E3;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A bordered square choice holding a preview (shape, start icon).
+export component ChoiceBox inherits Rectangle {
+    in property <bool> selected;
+    in property <color> accent: #F5A524;
+    in property <string> tooltip;
+    callback clicked();
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    border-width: 1.5px;
+    border-color: root.selected ? root.accent : #ffffff1a;
+    background: root.selected ? root.accent.with-alpha(0.14) : (ta.has-hover ? #ffffff0d : transparent);
+    @children
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component SwatchDot inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> selected;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.swatch;
+    border-width: 2px;
+    border-color: root.selected ? #ffffff : #ffffff38;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

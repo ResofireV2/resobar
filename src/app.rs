@@ -18,11 +18,17 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 use crate::config::{self, Config, Pinned};
+use crate::style;
 use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
-use crate::win::{apps, catalog, hotkey, icons, keyhook, pins, popup, shell, watchdog};
-use crate::{AllApps, AppItem, Bar, LaunchItem, Launcher, MenuItem, MenuWin};
+use crate::win::{
+    apps, audio, catalog, colorpick, hotkey, icons, keyhook, network, pins, popup, shell,
+    wallpaper, watchdog,
+};
+use crate::{
+    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MenuItem, MenuWin, Swatch, VolumePopup,
+};
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
 static PREV_STATE: AtomicU32 = AtomicU32::new(0);
@@ -83,6 +89,7 @@ enum Popup {
     Launcher,
     AllApps,
     Menu,
+    Volume,
 }
 
 struct App {
@@ -90,10 +97,19 @@ struct App {
     launcher: Launcher,
     all: AllApps,
     menu: MenuWin,
+    appearance: Appearance,
+    volume: VolumePopup,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
     menu_hwnd: Cell<isize>,
+    appearance_hwnd: Cell<isize>,
+    volume_hwnd: Cell<isize>,
+    appearance_tab: Cell<i32>,
+    /// Colors taken from the wallpaper (bar, accent), once worked out.
+    wall_colors: Cell<Option<(slint::Color, slint::Color)>>,
+    wall_stamp: RefCell<Option<(std::path::PathBuf, std::time::SystemTime)>>,
+    wall_note: RefCell<String>,
     visible: RefCell<Vec<Popup>>,
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
@@ -151,16 +167,28 @@ pub fn main() {
         Launcher::new().unwrap_or_else(|e| fail(&format!("Couldn't create the launcher: {e}")));
     let all = AllApps::new().unwrap_or_else(|e| fail(&format!("Couldn't create All apps: {e}")));
     let menu = MenuWin::new().unwrap_or_else(|e| fail(&format!("Couldn't create the menu: {e}")));
+    let appearance =
+        Appearance::new().unwrap_or_else(|e| fail(&format!("Couldn't create Appearance: {e}")));
+    let volume = VolumePopup::new()
+        .unwrap_or_else(|e| fail(&format!("Couldn't create the volume popup: {e}")));
 
     let app = Rc::new(App {
         bar,
         launcher,
         all,
         menu,
+        appearance,
+        volume,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
         menu_hwnd: Cell::new(0),
+        appearance_hwnd: Cell::new(0),
+        volume_hwnd: Cell::new(0),
+        appearance_tab: Cell::new(0),
+        wall_colors: Cell::new(None),
+        wall_stamp: RefCell::new(None),
+        wall_note: RefCell::new(String::new()),
         visible: RefCell::new(Vec::new()),
         state: RefCell::new(BarState {
             cfg,
@@ -187,7 +215,13 @@ pub fn main() {
 
     // Popups are created off-screen now so their windows exist; they're hidden
     // again as soon as Windows has made them.
-    for w in [app.launcher.window(), app.all.window(), app.menu.window()] {
+    for w in [
+        app.launcher.window(),
+        app.all.window(),
+        app.menu.window(),
+        app.appearance.window(),
+        app.volume.window(),
+    ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
     app.bar
@@ -196,6 +230,8 @@ pub fn main() {
     let _ = app.launcher.show();
     let _ = app.all.show();
     let _ = app.menu.show();
+    let _ = app.appearance.show();
+    let _ = app.volume.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -219,12 +255,22 @@ pub fn main() {
                     native(a.launcher.window())?,
                     native(a.all.window())?,
                     native(a.menu.window())?,
+                    native(a.appearance.window())?,
+                    native(a.volume.window())?,
                 ))
             });
             match handles.flatten() {
-                Some((bar, launcher, all, menu)) => {
+                Some((bar, launcher, all, menu, appearance, volume)) => {
                     started.set(true);
-                    with_app(|a| a.start(bar, launcher, all, menu));
+                    with_app(|a| {
+                        a.appearance_hwnd.set(appearance);
+                        a.volume_hwnd.set(volume);
+                        let _ = a.appearance.hide();
+                        let _ = a.volume.hide();
+                        popup::prepare(appearance, (0x2A, 0x30, 0x42));
+                        popup::prepare(volume, (0x2A, 0x30, 0x42));
+                        a.start(bar, launcher, all, menu);
+                    });
                 }
                 None => {
                     attempts.set(attempts.get() + 1);
@@ -385,27 +431,79 @@ impl App {
         );
         timers.push(guard);
 
+        // Volume and network status.
+        let sound = Timer::default();
+        sound.start(TimerMode::Repeated, Duration::from_millis(700), || {
+            with_app(|a| a.poll_volume())
+        });
+        timers.push(sound);
+        let net = Timer::default();
+        let net_tick = || with_app(|a| a.bar.set_net_state(network::state()));
+        net_tick();
+        net.start(TimerMode::Repeated, Duration::from_secs(4), net_tick);
+        timers.push(net);
+        self.poll_volume();
+
+        // Wallpaper colors: check for a new wallpaper now and then.
+        let wall = Timer::default();
+        wall.start(TimerMode::Repeated, Duration::from_secs(8), || {
+            with_app(|a| a.check_wallpaper())
+        });
+        timers.push(wall);
+        self.check_wallpaper();
+
         *self.timers.borrow_mut() = timers;
     }
 
-    fn apply_style(&self) {
+    /// The colors in use: the wallpaper's when matching, else the chosen ones.
+    fn colors(&self) -> (slint::Color, slint::Color) {
         let st = self.state.borrow();
         let cfg = &st.cfg;
-        let accent = config::color(&cfg.accent, slint::Color::from_rgb_u8(0xF5, 0xA5, 0x24));
-        let bar_color = config::color(&cfg.bar_color, slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E));
+        if cfg.match_wallpaper {
+            if let Some((bar, accent)) = self.wall_colors.get() {
+                return (bar, accent);
+            }
+        }
+        (
+            config::color(&cfg.bar_color, slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E)),
+            config::color(&cfg.accent, slint::Color::from_rgb_u8(0xF5, 0xA5, 0x24)),
+        )
+    }
+
+    fn apply_style(&self) {
+        let (bar_color, accent) = self.colors();
         let panel = lighten(bar_color, 0.035);
+        let st = self.state.borrow();
+        let cfg = &st.cfg;
+        let tint = match cfg.icon_style.as_str() {
+            "mono" => slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
+            "accent" => accent,
+            _ => slint::Color::from_argb_u8(0, 0, 0, 0),
+        };
+        let shape: slint::SharedString = cfg.shape.clone().into();
+
         self.bar.set_icon_size(cfg.icon_size);
-        self.bar.set_corner(cfg.corner);
+        self.bar.set_shape(shape.clone());
+        self.bar.set_icon_tint(tint);
         self.bar.set_accent(accent);
         self.bar.set_bar_color(bar_color);
+        self.bar
+            .set_start_glyph(style::glyph(&cfg.start_icon, accent));
+        self.bar.set_start_turn(style::start_turn(&cfg.start_icon));
         self.launcher.set_accent(accent);
         self.launcher.set_panel(panel);
-        self.launcher.set_corner(cfg.corner);
+        self.launcher.set_shape(shape.clone());
+        self.launcher.set_icon_tint(tint);
         self.all.set_accent(accent);
         self.all.set_panel(panel);
-        self.all.set_corner(cfg.corner);
+        self.all.set_shape(shape);
+        self.all.set_icon_tint(tint);
         self.menu.set_accent(accent);
         self.menu.set_panel(panel);
+        self.appearance.set_accent(accent);
+        self.appearance.set_panel(panel);
+        self.volume.set_accent(accent);
+        self.volume.set_panel(panel);
     }
 
     fn wire_callbacks(self: &Rc<Self>) {
@@ -471,12 +569,8 @@ impl App {
         self.launcher.on_dismiss(|| with_app(|a| a.hide_popups()));
         self.launcher
             .on_show_all(|| with_app(|a| a.open_all_apps()));
-        self.launcher.on_open_settings(|| {
-            with_app(|a| {
-                a.hide_popups();
-                open_config_file();
-            })
-        });
+        self.launcher
+            .on_open_settings(|| with_app(|a| a.open_appearance()));
 
         // All apps
         self.all
@@ -498,6 +592,9 @@ impl App {
             })
         });
         self.all.on_dismiss(|| with_app(|a| a.hide_popups()));
+
+        self.wire_appearance();
+        self.wire_volume();
 
         // Menu
         self.menu.on_chosen(|id| {
@@ -530,6 +627,8 @@ impl App {
             self.launcher_hwnd.get(),
             self.all_hwnd.get(),
             self.menu_hwnd.get(),
+            self.appearance_hwnd.get(),
+            self.volume_hwnd.get(),
         ];
 
         let mut guard = self.state.borrow_mut();
@@ -747,12 +846,14 @@ impl App {
     }
 
     fn bar_menu(self: &Rc<Self>) {
+        const APPEARANCE: i32 = 15;
         const OPEN_CONFIG: i32 = 10;
         const RELOAD: i32 = 11;
         const REIMPORT: i32 = 13;
         const DIAG: i32 = 14;
         const EXIT: i32 = 12;
         let items = vec![
+            item(APPEARANCE, "Appearance…"),
             item(OPEN_CONFIG, "Open config file"),
             item(RELOAD, "Reload config"),
             item(REIMPORT, "Re-import Windows taskbar and Start pins"),
@@ -762,6 +863,7 @@ impl App {
         ];
         self.show_menu(items, None, |id| {
             with_app(|a| match id {
+                APPEARANCE => a.open_appearance(),
                 OPEN_CONFIG => open_config_file(),
                 RELOAD => {
                     let cfg = Config::load_or_create(Vec::new);
@@ -1286,6 +1388,7 @@ impl App {
         let _ = self.menu.hide();
         let _ = self.launcher.hide();
         let _ = self.all.hide();
+        let _ = self.volume.hide();
         self.visible.borrow_mut().clear();
         self.bar.set_launcher_open(false);
     }
@@ -1306,10 +1409,15 @@ impl App {
     /// closes them all; clicking from a menu back into its launcher closes
     /// just the menu.
     fn on_deactivate(&self, lost: isize, gained: isize) {
+        // Appearance is a normal window: it stays open until you close it.
+        if lost == self.appearance_hwnd.get() {
+            return;
+        }
         let ours = [
             self.launcher_hwnd.get(),
             self.all_hwnd.get(),
             self.menu_hwnd.get(),
+            self.volume_hwnd.get(),
         ];
         if lost == self.menu_hwnd.get() && self.is_visible(Popup::Menu) {
             self.menu_action.borrow_mut().take();
@@ -1321,13 +1429,345 @@ impl App {
             Timer::single_shot(Duration::from_millis(80), move || {
                 with_app(|a| {
                     let fg = apps::foreground_raw();
-                    let ours = [a.launcher_hwnd.get(), a.all_hwnd.get(), a.menu_hwnd.get()];
+                    let ours = [
+                        a.launcher_hwnd.get(),
+                        a.all_hwnd.get(),
+                        a.menu_hwnd.get(),
+                        a.volume_hwnd.get(),
+                    ];
                     if !ours.contains(&fg) {
                         a.hide_popups();
                     }
                 })
             });
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Appearance, volume and wallpaper colors
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// Changes the config, saves it and restyles everything.
+    fn change(&self, f: impl FnOnce(&mut Config)) {
+        {
+            let mut st = self.state.borrow_mut();
+            f(&mut st.cfg);
+            st.cfg.save();
+        }
+        self.apply_style();
+        self.fill_appearance();
+    }
+
+    fn open_appearance(self: &Rc<Self>) {
+        if self.appearance_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        self.fill_appearance();
+        let s = popup::scale(self.own.get());
+        let work = popup::work_area();
+        let (w, h) = ((560.0 * s) as i32, (600.0 * s) as i32);
+        let x = work.left + (work.right - work.left - w) / 2;
+        let y = work.top + (work.bottom - work.top - h) / 2;
+        popup::place(self.appearance_hwnd.get(), x, y, w, h);
+        let _ = self.appearance.show();
+        popup::place(self.appearance_hwnd.get(), x, y, w, h);
+        popup::focus(self.appearance_hwnd.get());
+    }
+
+    fn fill_appearance(&self) {
+        let (_, accent) = self.colors();
+        let st = self.state.borrow();
+        let cfg = &st.cfg;
+        let ui = &self.appearance;
+        ui.set_tab(self.appearance_tab.get());
+        ui.set_icon_size(cfg.icon_size);
+        ui.set_start_options(ModelRc::new(VecModel::from(style::all_glyphs(accent))));
+        ui.set_start_index(style::start_index(&cfg.start_icon) as i32);
+        ui.set_shapes(ModelRc::new(VecModel::from(
+            style::SHAPES
+                .iter()
+                .map(|s| slint::SharedString::from(*s))
+                .collect::<Vec<_>>(),
+        )));
+        ui.set_shape_index(
+            style::SHAPES
+                .iter()
+                .position(|s| *s == cfg.shape)
+                .unwrap_or(0) as i32,
+        );
+        ui.set_style_index(
+            style::STYLES
+                .iter()
+                .position(|s| *s == cfg.icon_style)
+                .unwrap_or(0) as i32,
+        );
+        ui.set_match_wallpaper(cfg.match_wallpaper);
+        let note = self.wall_note.borrow().clone();
+        ui.set_wallpaper_note(
+            if cfg.match_wallpaper && !note.is_empty() {
+                note
+            } else {
+                "Pull the bar color and accent from your wallpaper".into()
+            }
+            .into(),
+        );
+        let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
+            palette
+                .iter()
+                .map(|(h, n)| Swatch {
+                    color: config::color(h, slint::Color::from_rgb_u8(0, 0, 0)),
+                    name: (*n).into(),
+                    selected: !cfg.match_wallpaper && h.eq_ignore_ascii_case(current),
+                })
+                .collect()
+        };
+        ui.set_bar_swatches(ModelRc::new(VecModel::from(swatches(
+            &style::BAR_TONES,
+            &cfg.bar_color,
+        ))));
+        ui.set_accent_swatches(ModelRc::new(VecModel::from(swatches(
+            &style::ACCENTS,
+            &cfg.accent,
+        ))));
+        if cfg.match_wallpaper {
+            ui.set_bar_name("From wallpaper".into());
+            ui.set_accent_name("From wallpaper".into());
+        } else {
+            ui.set_bar_name(style::color_name(&style::BAR_TONES, &cfg.bar_color).into());
+            ui.set_accent_name(style::color_name(&style::ACCENTS, &cfg.accent).into());
+        }
+    }
+
+    fn wire_appearance(self: &Rc<Self>) {
+        let ui = &self.appearance;
+        ui.on_pick_tab(|t| {
+            with_app(|a| {
+                a.appearance_tab.set(t);
+                a.fill_appearance();
+            })
+        });
+        ui.on_set_icon_size(|v| {
+            with_app(|a| {
+                if (a.state.borrow().cfg.icon_size - v).abs() < 0.5 {
+                    return;
+                }
+                a.change(|c| c.icon_size = v.clamp(32.0, 72.0));
+                shell::set_bar_height(bar_height(&a.state.borrow().cfg));
+            })
+        });
+        ui.on_pick_start(|i| {
+            with_app(|a| {
+                let id = style::start_ids()
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or("spark");
+                a.change(|c| c.start_icon = id.into());
+            })
+        });
+        ui.on_pick_shape(|i| {
+            with_app(|a| {
+                let id = style::SHAPES.get(i as usize).copied().unwrap_or("rounded");
+                a.change(|c| c.shape = id.into());
+            })
+        });
+        ui.on_pick_style(|i| {
+            with_app(|a| {
+                let id = style::STYLES.get(i as usize).copied().unwrap_or("color");
+                a.change(|c| c.icon_style = id.into());
+            })
+        });
+        ui.on_toggle_match(|| {
+            with_app(|a| {
+                a.change(|c| c.match_wallpaper = !c.match_wallpaper);
+                if a.state.borrow().cfg.match_wallpaper {
+                    // Work the colors out again right away.
+                    *a.wall_stamp.borrow_mut() = None;
+                    a.check_wallpaper();
+                }
+            })
+        });
+        ui.on_pick_bar(|i| {
+            with_app(|a| {
+                if let Some((h, _)) = style::BAR_TONES.get(i as usize) {
+                    a.change(|c| {
+                        c.bar_color = (*h).into();
+                        c.match_wallpaper = false;
+                    });
+                }
+            })
+        });
+        ui.on_pick_accent(|i| {
+            with_app(|a| {
+                if let Some((h, _)) = style::ACCENTS.get(i as usize) {
+                    a.change(|c| {
+                        c.accent = (*h).into();
+                        c.match_wallpaper = false;
+                    });
+                }
+            })
+        });
+        ui.on_custom_bar(|| {
+            with_app(|a| {
+                let (current, _) = a.colors();
+                let picked = colorpick::pick(
+                    a.appearance_hwnd.get(),
+                    (current.red(), current.green(), current.blue()),
+                );
+                if let Some((r, g, b)) = picked {
+                    a.change(|c| {
+                        c.bar_color = style::hex(slint::Color::from_rgb_u8(r, g, b));
+                        c.match_wallpaper = false;
+                    });
+                }
+            })
+        });
+        ui.on_custom_accent(|| {
+            with_app(|a| {
+                let (_, current) = a.colors();
+                let picked = colorpick::pick(
+                    a.appearance_hwnd.get(),
+                    (current.red(), current.green(), current.blue()),
+                );
+                if let Some((r, g, b)) = picked {
+                    a.change(|c| {
+                        c.accent = style::hex(slint::Color::from_rgb_u8(r, g, b));
+                        c.match_wallpaper = false;
+                    });
+                }
+            })
+        });
+        ui.on_open_config(open_config_file);
+        ui.on_exit_app(|| {
+            let _ = slint::quit_event_loop();
+        });
+        ui.on_close_window(|| {
+            with_app(|a| {
+                let _ = a.appearance.hide();
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Volume
+    // -----------------------------------------------------------------------
+
+    fn poll_volume(&self) {
+        if let Some((v, m)) = audio::get() {
+            self.bar.set_volume(v);
+            self.bar.set_muted(m);
+            self.volume.set_volume(v);
+            self.volume.set_muted(m);
+        }
+    }
+
+    fn wire_volume(self: &Rc<Self>) {
+        self.bar.on_volume_clicked(|| {
+            with_app(|a| {
+                if a.is_visible(Popup::Volume) {
+                    a.hide_popups();
+                } else {
+                    a.open_volume();
+                }
+            })
+        });
+        self.bar.on_volume_scrolled(|dy| {
+            with_app(|a| {
+                let current = a.bar.get_volume();
+                let step = if dy > 0.0 { 0.02 } else { -0.02 };
+                audio::set_volume((current + step).clamp(0.0, 1.0));
+                a.poll_volume();
+            })
+        });
+        self.bar.on_net_clicked(|| {
+            with_app(|a| {
+                a.hide_popups();
+                apps::launch("ms-settings:network-status", None);
+            })
+        });
+        self.volume.on_set_volume(|v| {
+            with_app(|a| {
+                audio::set_volume(v);
+                a.poll_volume();
+            })
+        });
+        self.volume.on_toggle_mute(|| {
+            with_app(|a| {
+                audio::set_mute(!a.volume.get_muted());
+                a.poll_volume();
+            })
+        });
+        self.volume.on_open_settings(|| {
+            with_app(|a| {
+                a.hide_popups();
+                apps::launch("ms-settings:sound", None);
+            })
+        });
+        self.volume.on_dismiss(|| with_app(|a| a.hide_popups()));
+    }
+
+    fn open_volume(self: &Rc<Self>) {
+        if self.volume_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        self.poll_volume();
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let (w, h) = ((340.0 * s) as i32, (118.0 * s) as i32);
+        let (cx, _) = popup::cursor();
+        let x = (cx - w / 2)
+            .min(bar.right - w - (10.0 * s) as i32)
+            .max(bar.left + 10);
+        let y = bar.top - h - (10.0 * s) as i32;
+        popup::place(self.volume_hwnd.get(), x, y, w, h);
+        let _ = self.volume.show();
+        popup::place(self.volume_hwnd.get(), x, y, w, h);
+        popup::focus(self.volume_hwnd.get());
+        self.set_visible(Popup::Volume, true);
+    }
+
+    // -----------------------------------------------------------------------
+    // Wallpaper colors
+    // -----------------------------------------------------------------------
+
+    /// If matching is on and the wallpaper changed, works out new colors in
+    /// the background.
+    fn check_wallpaper(&self) {
+        if !self.state.borrow().cfg.match_wallpaper {
+            return;
+        }
+        let stamp = wallpaper::stamp();
+        if stamp.is_none() {
+            *self.wall_note.borrow_mut() = "Couldn't find your wallpaper image".into();
+            self.fill_appearance();
+            return;
+        }
+        if *self.wall_stamp.borrow() == stamp {
+            return;
+        }
+        *self.wall_stamp.borrow_mut() = stamp;
+        std::thread::spawn(|| {
+            let colors = wallpaper::thumbnail().map(|px| style::colors_from_pixels(&px));
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|a| {
+                    match colors {
+                        Some(c) => {
+                            a.wall_colors.set(Some(c));
+                            *a.wall_note.borrow_mut() =
+                                "Using colors from your current wallpaper".into();
+                        }
+                        None => {
+                            *a.wall_note.borrow_mut() = "Couldn't read your wallpaper image".into();
+                        }
+                    }
+                    a.apply_style();
+                    a.fill_appearance();
+                })
+            });
+        });
     }
 }
 

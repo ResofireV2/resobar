@@ -1,6 +1,6 @@
 [package]
 name = "resobar"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Resobar — a custom Windows taskbar replacement"
 
@@ -10,6 +10,7 @@ raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies.windows]
@@ -18,6 +19,9 @@ features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_Networking_NetworkListManager",
   "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
@@ -27,6 +31,7 @@ features = [
   "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_UI_Controls",
+  "Win32_UI_Controls_Dialogs",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
