@@ -1,4 +1,4 @@
-import { LaunchItem, AppIcon, SearchBox, TextButton } from "common.slint";
+import { LaunchItem, AppIcon, SearchBox, IconButton, Icons } from "common.slint";
 
 // The Start launcher: search on top, pinned apps (or search results) below.
 export component Launcher inherits Window {
@@ -158,12 +158,12 @@ export component Launcher inherits Window {
             }
             HorizontalLayout {
                 alignment: space-between;
-                TextButton {
-                    label: "All apps";
+                IconButton {
+                    icon: Icons.all-apps;
                     clicked => { root.show-all(); }
                 }
-                TextButton {
-                    label: "Settings";
+                IconButton {
+                    icon: Icons.settings;
                     clicked => { root.open-settings(); }
                 }
             }

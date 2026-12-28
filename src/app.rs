@@ -1646,19 +1646,30 @@ impl App {
                     return;
                 }
                 // While sliding, only resize the bar. Saving and refitting
-                // maximized windows wait until the slider settles: those
+                // maximized windows wait until the button is let go: those
                 // notify every open window and are too slow to do per step.
                 a.state.borrow_mut().cfg.icon_size = v.clamp(32.0, 72.0);
                 a.apply_style();
                 a.appearance.set_icon_size(a.state.borrow().cfg.icon_size);
                 shell::resize_bar(bar_height(&a.state.borrow().cfg));
-                a.size_settle
-                    .start(TimerMode::SingleShot, Duration::from_millis(350), || {
-                        with_app(|a| {
-                            a.state.borrow().cfg.save();
-                            shell::set_bar_height(bar_height(&a.state.borrow().cfg));
-                        })
-                    });
+            })
+        });
+        ui.on_icon_size_done(|wheel| {
+            with_app(|a| {
+                let commit = || {
+                    with_app(|a| {
+                        a.state.borrow().cfg.save();
+                        shell::set_bar_height(bar_height(&a.state.borrow().cfg));
+                    })
+                };
+                if wheel {
+                    // The wheel has no "let go": wait for it to stop turning.
+                    a.size_settle
+                        .start(TimerMode::SingleShot, Duration::from_millis(400), commit);
+                } else {
+                    a.size_settle.stop();
+                    commit();
+                }
             })
         });
         ui.on_pick_start(|i| {
