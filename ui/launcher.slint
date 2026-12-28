@@ -22,6 +22,7 @@ export component Launcher inherits Window {
     callback activate-pinned(int);
     callback activate-result(int);
     callback pinned-menu(int);
+    callback pinned-moved(int, int); // from, to
     callback result-menu(int);
     callback move-selection(int);
     callback confirm();
@@ -33,6 +34,16 @@ export component Launcher inherits Window {
 
     property <bool> searching: query != "";
     property <length> cell-w: (self.width - 36px) / 4;
+    property <length> cell-h: 104px;
+
+    // Reordering pinned apps by dragging.
+    property <int> drag-from: -1;
+    property <length> drag-dx;
+    property <length> drag-dy;
+    property <int> drag-to: root.drag-from < 0 ? -1 : Math.clamp(
+        Math.clamp(Math.round((Math.floor(root.drag-from / 4) * root.cell-h + root.drag-dy) / root.cell-h), 0, Math.ceil(root.pinned.length / 4) - 1) * 4
+        + Math.clamp(Math.round((Math.mod(root.drag-from, 4) * root.cell-w + root.drag-dx) / root.cell-w), 0, 3),
+        0, root.pinned.length - 1);
 
     background: panel;
 
@@ -70,14 +81,30 @@ export component Launcher inherits Window {
                     }
                     Flickable {
                         vertical-stretch: 1;
-                        content-height: Math.ceil(root.pinned.length / 4) * 104px;
-                        for item[i] in root.pinned: Rectangle {
-                            x: Math.mod(i, 4) * root.cell-w;
-                            y: Math.floor(i / 4) * 104px;
+                        // Dragging is for moving apps; the wheel still scrolls.
+                        interactive: false;
+                        content-height: Math.ceil(root.pinned.length / 4) * root.cell-h;
+                        for item[i] in root.pinned: cell := Rectangle {
+                            // Where this app sits right now: the dragged one follows
+                            // the mouse, the ones it passes shift over by one.
+                            property <int> slot: i == root.drag-from || root.drag-from < 0 ? i
+                                : (root.drag-from < i && i <= root.drag-to ? i - 1
+                                : (root.drag-to <= i && i < root.drag-from ? i + 1 : i));
+                            property <bool> dragging: i == root.drag-from;
+                            property <length> press-x;
+                            property <length> press-y;
+                            property <bool> moved-far;
+
+                            x: Math.mod(self.slot, 4) * root.cell-w + (self.dragging ? root.drag-dx : 0px);
+                            y: Math.floor(self.slot / 4) * root.cell-h + (self.dragging ? root.drag-dy : 0px);
+                            animate x, y { duration: root.drag-from >= 0 && !self.dragging ? 160ms : 0ms; easing: ease-out; }
+                            z: self.dragging ? 10 : 0;
                             width: root.cell-w - 4px;
                             height: 100px;
                             border-radius: 14px;
-                            background: pta.has-hover ? #ffffff10 : transparent;
+                            background: self.dragging ? #ffffff18 : (pta.has-hover ? #ffffff10 : transparent);
+                            border-width: self.dragging ? 1px : 0px;
+                            border-color: root.accent.with-alpha(0.7);
                             AppIcon {
                                 y: 12px;
                                 item: item;
@@ -95,9 +122,39 @@ export component Launcher inherits Window {
                                 overflow: elide;
                             }
                             pta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.activate-pinned(i); }
+                                mouse-cursor: cell.dragging ? grabbing : pointer;
+                                clicked => {
+                                    if (!cell.moved-far) { root.activate-pinned(i); }
+                                }
+                                moved => {
+                                    if (self.pressed) {
+                                        // Measure against the window, since the cell itself moves.
+                                        let ax = self.absolute-position.x + self.mouse-x;
+                                        let ay = self.absolute-position.y + self.mouse-y;
+                                        if (!cell.moved-far && (Math.abs(ax - cell.press-x) > 6px || Math.abs(ay - cell.press-y) > 6px)) {
+                                            cell.moved-far = true;
+                                            root.drag-from = i;
+                                        }
+                                        if (cell.moved-far) {
+                                            root.drag-dx = ax - cell.press-x;
+                                            root.drag-dy = ay - cell.press-y;
+                                        }
+                                    }
+                                }
                                 pointer-event(ev) => {
+                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                        cell.press-x = self.absolute-position.x + self.mouse-x;
+                                        cell.press-y = self.absolute-position.y + self.mouse-y;
+                                        cell.moved-far = false;
+                                    }
+                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && cell.moved-far) {
+                                        let from = root.drag-from;
+                                        let to = root.drag-to;
+                                        root.drag-from = -1;
+                                        root.drag-dx = 0;
+                                        root.drag-dy = 0;
+                                        if (from >= 0 && to != from) { root.pinned-moved(from, to); }
+                                    }
                                     if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
                                         root.pinned-menu(i);
                                     }

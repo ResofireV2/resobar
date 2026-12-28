@@ -711,6 +711,9 @@ impl App {
                 }
             })
         });
+        self.launcher.on_pinned_moved(|from, to| {
+            with_app(|a| a.move_launcher_pin(from as usize, to as usize))
+        });
         self.launcher.on_result_menu(|i| {
             with_app(|a| {
                 let idx = a.shown_results.borrow().get(i as usize).copied();
@@ -1361,6 +1364,28 @@ impl App {
                 out
             }
         }
+    }
+
+    /// A pinned app was dragged to a new place in the launcher.
+    fn move_launcher_pin(&self, from: usize, to: usize) {
+        let mut list: Vec<String> = {
+            let c = self.catalog.borrow();
+            self.launcher_pin_indices()
+                .iter()
+                .map(|&i| c[i].launch.clone())
+                .collect()
+        };
+        if from >= list.len() || to >= list.len() {
+            return;
+        }
+        let item = list.remove(from);
+        list.insert(to, item);
+        {
+            let mut st = self.state.borrow_mut();
+            st.cfg.launcher_pinned = Some(list);
+            st.cfg.save();
+        }
+        self.fill_launcher();
     }
 
     fn launch_catalog(&self, idx: usize) {
