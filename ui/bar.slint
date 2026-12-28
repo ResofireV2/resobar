@@ -70,6 +70,42 @@ component AppTile inherits Rectangle {
     }
 }
 
+// The Start button: same shape and footprint as an app tile.
+component StartButton inherits Rectangle {
+    in property <length> tile;
+    in property <string> shape;
+    in property <color> accent;
+    in property <Glyph> glyph;
+    in property <float> turn;
+    in property <bool> open;
+    callback clicked();
+
+    width: tile;
+    height: tile + 14px;
+
+    TileShape {
+        x: 0;
+        y: 6px;
+        shape: root.shape;
+        size: root.tile;
+        fill: root.open ? root.accent.with-alpha(0.26) : (ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
+        edge: root.accent.with-alpha(ta.has-hover || root.open ? 1.0 : 0.55);
+        edge-width: 1.5px;
+
+        StartGlyph {
+            glyph: root.glyph;
+            size: root.tile * 0.62;
+            transform-rotation: root.open ? root.turn * 1deg : 0deg;
+            animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
+        }
+
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
 // A small round-cornered icon button for the right side of the bar.
 component TrayButton inherits Rectangle {
     in property <string> commands;
@@ -173,37 +209,48 @@ export component Bar inherits Window {
         opacity: 0.6;
     }
 
-    // Start button: same shape as the app icons.
-    TileShape {
+    // Where the Start button sits and how the icons line up.
+    in property <int> start-pos; // 0 far left, 1 left of icons, 2 right of icons
+    in property <bool> align-left;
+
+    property <length> in-row: root.start-pos == 0 ? 0px : root.tile + root.gap;
+    property <length> row-width: Math.max(0px, root.apps.length * (root.tile + root.gap) - root.gap + root.in-row);
+    property <length> row-left: root.align-left
+        ? (root.start-pos == 0 ? 14px + root.tile + 14px : 14px)
+        : (root.width - root.row-width) / 2;
+    // Left edge of the Start button, for opening the launcher above it.
+    out property <length> start-x: root.start-pos == 0 ? 14px
+        : (root.start-pos == 1 ? root.row-left : root.row-left + root.apps.length * (root.tile + root.gap));
+
+    if root.start-pos == 0: StartButton {
         x: 14px;
-        y: 6px;
+        y: 0;
+        tile: root.tile;
         shape: root.shape;
-        size: root.tile;
-        fill: root.launcher-open ? root.accent.with-alpha(0.26) : (start-ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
-        edge: root.accent.with-alpha(start-ta.has-hover || root.launcher-open ? 1.0 : 0.55);
-        edge-width: 1.5px;
-
-        StartGlyph {
-            glyph: root.start-glyph;
-            size: root.tile * 0.62;
-            transform-rotation: root.launcher-open ? root.start-turn * 1deg : 0deg;
-            animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
-        }
-
-        start-ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.start-clicked(); }
-        }
+        accent: root.accent;
+        glyph: root.start-glyph;
+        turn: root.start-turn;
+        open: root.launcher-open;
+        clicked => { root.start-clicked(); }
     }
 
-    // The layout spans the whole bar and centers its tiles itself.
     HorizontalLayout {
-        x: 0;
+        x: root.row-left;
         y: 0;
-        width: root.width;
+        width: root.row-width;
         height: root.tile + 14px;
         spacing: root.gap;
-        alignment: center;
+        alignment: start;
+
+        if root.start-pos == 1: StartButton {
+            tile: root.tile;
+            shape: root.shape;
+            accent: root.accent;
+            glyph: root.start-glyph;
+            turn: root.start-turn;
+            open: root.launcher-open;
+            clicked => { root.start-clicked(); }
+        }
 
         for item[i] in root.apps: AppTile {
             item: item;
@@ -213,6 +260,16 @@ export component Bar inherits Window {
             icon-tint: root.icon-tint;
             clicked => { root.app-clicked(i); }
             menu => { root.app-menu(i); }
+        }
+
+        if root.start-pos == 2: StartButton {
+            tile: root.tile;
+            shape: root.shape;
+            accent: root.accent;
+            glyph: root.start-glyph;
+            turn: root.start-turn;
+            open: root.launcher-open;
+            clicked => { root.start-clicked(); }
         }
     }
 

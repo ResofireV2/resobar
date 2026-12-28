@@ -23,6 +23,12 @@ pub struct Config {
     pub accent: String,
     /// Bar background color.
     pub bar_color: String,
+    /// Start button position: far-left, left-of-icons or right-of-icons.
+    pub start_position: String,
+    /// Pinned icons: center or left.
+    pub icon_align: String,
+    /// Where the launcher opens: above-start or center (middle of the screen).
+    pub launcher_position: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -72,6 +78,9 @@ impl Default for Config {
             match_wallpaper: false,
             accent: "#F5A524".into(),
             bar_color: "#0E121E".into(),
+            start_position: "far-left".into(),
+            icon_align: "center".into(),
+            launcher_position: "above-start".into(),
             clock_24h: false,
             windows_key: true,
             system_tray: true,

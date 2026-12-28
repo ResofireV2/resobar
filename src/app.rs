@@ -517,6 +517,8 @@ impl App {
         let shape: slint::SharedString = cfg.shape.clone().into();
 
         self.bar.set_icon_size(cfg.icon_size);
+        self.bar.set_start_pos(start_pos_index(&cfg.start_position));
+        self.bar.set_align_left(cfg.icon_align == "left");
         self.bar.set_shape(shape.clone());
         self.bar.set_icon_tint(tint);
         self.bar.set_accent(accent);
@@ -1266,8 +1268,21 @@ impl App {
         let s = popup::scale(self.own.get());
         let bar = popup::window_rect(self.own.get());
         let (w, h) = ((520.0 * s) as i32, (540.0 * s) as i32);
-        let x = bar.left + (12.0 * s) as i32;
-        let y = bar.top - h - (10.0 * s) as i32;
+        let mon = popup::monitor_area();
+        let (x, y) = if self.state.borrow().cfg.launcher_position == "center" {
+            let work = popup::work_area();
+            (
+                work.left + (work.right - work.left - w) / 2,
+                work.top + (work.bottom - work.top - h) / 2,
+            )
+        } else {
+            // Line up with the Start button, wherever it sits, staying on screen.
+            let start = bar.left + (self.bar.get_start_x() * s) as i32;
+            let x = start
+                .min(mon.right - w - (12.0 * s) as i32)
+                .max(mon.left + (12.0 * s) as i32);
+            (x, bar.top - h - (10.0 * s) as i32)
+        };
         popup::place(self.launcher_hwnd.get(), x, y, w, h);
         let _ = self.launcher.show();
         popup::place(self.launcher_hwnd.get(), x, y, w, h);
@@ -1586,6 +1601,9 @@ impl App {
                 .position(|s| *s == cfg.icon_style)
                 .unwrap_or(0) as i32,
         );
+        ui.set_start_pos(start_pos_index(&cfg.start_position));
+        ui.set_align_index(i32::from(cfg.icon_align == "left"));
+        ui.set_launcher_pos(i32::from(cfg.launcher_position == "center"));
         ui.set_match_wallpaper(cfg.match_wallpaper);
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
             palette
@@ -1662,6 +1680,25 @@ impl App {
             with_app(|a| {
                 let id = style::STYLES.get(i as usize).copied().unwrap_or("color");
                 a.change(|c| c.icon_style = id.into());
+            })
+        });
+        ui.on_pick_start_pos(|i| {
+            with_app(|a| {
+                let id = START_POSITIONS
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or("far-left");
+                a.change(|c| c.start_position = id.into());
+            })
+        });
+        ui.on_pick_align(|i| {
+            with_app(|a| a.change(|c| c.icon_align = if i == 1 { "left" } else { "center" }.into()))
+        });
+        ui.on_pick_launcher_pos(|i| {
+            with_app(|a| {
+                a.change(|c| {
+                    c.launcher_position = if i == 1 { "center" } else { "above-start" }.into()
+                })
             })
         });
         ui.on_toggle_match(|| {
@@ -2217,4 +2254,10 @@ fn launch_entry(entry: &Entry, pinned: Option<&Pinned>) {
         Some(p) => apps::launch(p.launch.as_deref().unwrap_or(&p.path), p.args.as_deref()),
         None => apps::launch(&entry.key, None),
     }
+}
+
+const START_POSITIONS: [&str; 3] = ["far-left", "left-of-icons", "right-of-icons"];
+
+fn start_pos_index(id: &str) -> i32 {
+    START_POSITIONS.iter().position(|p| *p == id).unwrap_or(0) as i32
 }
