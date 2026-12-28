@@ -111,6 +111,17 @@ pub fn restore_windows_taskbar(prev_state: u32) {
             data.lParam = LPARAM(prev_state as isize);
             SHAppBarMessage(ABM_SETSTATE, &mut data);
             let _ = ShowWindow(tray, SW_SHOW);
+            // Resobar keeps it out of the always-on-top group while running
+            // (so apps find Resobar's tray first); put it back.
+            let _ = SetWindowPos(
+                tray,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
     }
 }

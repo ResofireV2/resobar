@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
     GetCursorPos, GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterClassExW,
     RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, HICON,
-    HWND_BROADCAST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WM_COPYDATA, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_BROADCAST, HWND_NOTOPMOST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, WM_COPYDATA, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::traydata::{self, TrayMessage, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIS_HIDDEN};
@@ -175,6 +175,20 @@ pub fn keep_on_top() {
     let ours = OUR_TRAY.load(Ordering::SeqCst);
     if ours != 0 {
         unsafe {
+            // Apps send their icons to the first tray window they find. Keep
+            // Windows' hidden one out of the always-on-top group so ours,
+            // which is in it, always comes first.
+            if let Some(theirs) = explorer_tray() {
+                let _ = SetWindowPos(
+                    theirs,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
             let _ = SetWindowPos(
                 hwnd(ours),
                 Some(HWND_TOPMOST),
@@ -235,6 +249,9 @@ fn is_eject_tip(tip: &str) -> bool {
 pub fn report() -> String {
     ICONS.with(|icons| {
         let mut out = String::new();
+        out += "recent activity:\n";
+        out += &REPORT_LOG.with(|r| r.borrow().clone());
+        out += "\n\nicons:\n";
         for i in icons.borrow().iter() {
             let guid = i
                 .guid
@@ -333,7 +350,50 @@ fn icon_image(h: u32) -> Option<Image> {
     ))
 }
 
+/// Recent tray activity, for the diagnostics file.
+fn log(line: String) {
+    thread_local! {
+        static LOG: RefCell<std::collections::VecDeque<String>> = const { RefCell::new(std::collections::VecDeque::new()) };
+    }
+    if line.is_empty() {
+        return;
+    }
+    LOG.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.len() >= 60 {
+            l.pop_front();
+        }
+        l.push_back(format!(
+            "{} {line}",
+            chrono::Local::now().format("%H:%M:%S%.3f")
+        ));
+    });
+    REPORT_LOG.with(|r| {
+        *r.borrow_mut() = LOG.with(|l| l.borrow().iter().cloned().collect::<Vec<_>>().join("\n"))
+    });
+}
+
+thread_local! {
+    static REPORT_LOG: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 fn apply(m: &TrayMessage) -> bool {
+    let what = match m.message {
+        traydata::NIM_ADD => "add",
+        traydata::NIM_MODIFY => "change",
+        traydata::NIM_DELETE => "remove",
+        _ => "",
+    };
+    if !what.is_empty() {
+        let exe = super::apps::exe_of_window(hwnd(m.hwnd as isize)).unwrap_or_default();
+        let exe = exe.rsplit('\\').next().unwrap_or("").to_string();
+        let known = ICONS.with(|i| i.borrow().iter().any(|i| i.matches(m)));
+        // Changes are frequent (tooltips, animated icons); log only the
+        // first sighting, adds and removes.
+        if m.message != traydata::NIM_MODIFY || !known {
+            log(format!("{what} {exe} (id {})", m.id));
+        }
+    }
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
         let pos = icons.iter().position(|i| i.matches(m));
@@ -431,33 +491,9 @@ unsafe extern "system" fn child_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: 
     DefWindowProcW(h, msg, wparam, lparam)
 }
 
-/// Makes sure apps reach our tray: if the first "Shell_TrayWnd" an app would
-/// find isn't ours, move ours in front and ask everyone to re-send their
-/// icons. Returns true if it had to.
-pub fn ensure_found() -> bool {
-    let ours = OUR_TRAY.load(Ordering::SeqCst);
-    if ours == 0 {
-        return false;
-    }
-    let first = unsafe { FindWindowExW(None, None, w!("Shell_TrayWnd"), None) }
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
-    if first == ours {
-        return false;
-    }
-    keep_on_top();
-    broadcast_taskbar_created();
-    true
-}
-
-/// Asks every app to re-send its icons (after making sure they'll reach us).
-pub fn ask_again() {
-    keep_on_top();
-    broadcast_taskbar_created();
-}
-
 /// Asks every app to re-add its tray icons (to whichever tray is current).
 pub fn broadcast_taskbar_created() {
+    log("asked all apps to re-send their icons".into());
     unsafe {
         let _ = SendNotifyMessageW(HWND_BROADCAST, taskbar_created(), WPARAM(0), LPARAM(0));
     }
