@@ -10,10 +10,12 @@
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
+use windows::core::BOOL;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
@@ -22,10 +24,11 @@ use windows::Win32::UI::Shell::{
     APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
-    RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_USER,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, IsZoomed, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPIF_SENDCHANGE,
+    SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -34,6 +37,7 @@ const APPBAR_CALLBACK: u32 = WM_USER + 0x101;
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Bar height in logical pixels (scaled by the monitor's DPI when applied).
 static BAR_HEIGHT_LOGICAL: AtomicU32 = AtomicU32::new(0);
+static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 fn hwnd_from(v: isize) -> HWND {
@@ -172,16 +176,155 @@ pub fn position_appbar() {
         data.rc.top = data.rc.bottom - height;
         SHAppBarMessage(ABM_SETPOS, &mut data);
 
-        let r = data.rc;
+        // Place the bar from our own numbers. The app-bar reply above can't be
+        // trusted while Resobar hosts the tray: those requests then reach
+        // Resobar's tray window first and don't make it back intact.
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            r.left,
-            r.top,
-            r.right - r.left,
-            r.bottom - r.top,
+            m.left,
+            m.bottom - height,
+            m.right - m.left,
+            height,
             SWP_NOACTIVATE,
         );
+    }
+    fit_work_area();
+}
+
+/// Puts the bar back on the bottom edge if anything moved or resized it,
+/// then checks the usable area. Runs on the guard timer.
+pub fn keep_docked() {
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || FULLSCREEN.load(Ordering::SeqCst) {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let height =
+            (BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst) as f32 * dpi as f32 / 96.0).round() as i32;
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut bar = RECT::default();
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() || GetWindowRect(hwnd, &mut bar).is_err()
+        {
+            return;
+        }
+        let m = info.rcMonitor;
+        let want = RECT {
+            left: m.left,
+            top: m.bottom - height,
+            right: m.right,
+            bottom: m.bottom,
+        };
+        if bar != want {
+            position_appbar();
+            return;
+        }
+    }
+    fit_work_area();
+}
+
+/// Bar and usable-area rectangles, for the diagnostics file.
+pub fn layout_report() -> String {
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    unsafe {
+        let mut bar = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut bar);
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        let f = |r: RECT| format!("{},{} - {},{}", r.left, r.top, r.right, r.bottom);
+        format!(
+            "monitor {}\nwork area {}\nbar {}\nbar height (logical) {}\ndpi {}\n",
+            f(info.rcMonitor),
+            f(info.rcWork),
+            f(bar),
+            BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst),
+            GetDpiForWindow(hwnd)
+        )
+    }
+}
+
+/// Makes the screen's usable area end exactly at the top of the bar, so
+/// maximized windows neither slide under it nor leave a gap. Cheap when
+/// nothing needs changing; called after every move and on a timer.
+pub fn fit_work_area() {
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let mut bar = RECT::default();
+        if GetWindowRect(hwnd, &mut bar).is_err() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let m = info.rcMonitor;
+        let want = RECT {
+            left: m.left,
+            top: m.top,
+            right: m.right,
+            bottom: bar.top,
+        };
+        if info.rcWork == want || bar.top <= m.top {
+            return;
+        }
+        let mut area = want;
+        let _ = SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&mut area as *mut RECT as *mut _),
+            SPIF_SENDCHANGE,
+        );
+        refit_maximized(want);
+    }
+}
+
+/// Resizes maximized windows on the primary monitor to the new usable area.
+fn refit_maximized(area: RECT) {
+    unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
+        let area = &*(lparam.0 as *const RECT);
+        if IsWindowVisible(h).as_bool() && IsZoomed(h).as_bool() {
+            let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            if m == primary {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                // Maximized windows hang a few pixels past the area on each side
+                // (their invisible resize borders); keep that overhang.
+                let pad = (area.left - r.left).max(0);
+                let _ = SetWindowPos(
+                    h,
+                    None,
+                    area.left - pad,
+                    area.top - pad,
+                    area.right - area.left + pad * 2,
+                    area.bottom - area.top + pad * 2,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&area as *const RECT as isize));
     }
 }
 
@@ -210,6 +353,7 @@ unsafe extern "system" fn subclass_proc(
             x if x == ABN_POSCHANGED => position_appbar(),
             x if x == ABN_FULLSCREENAPP => {
                 // A full-screen app (game, video) opened or closed: get out of its way.
+                FULLSCREEN.store(lparam.0 != 0, Ordering::SeqCst);
                 let z = if lparam.0 != 0 {
                     HWND_BOTTOM
                 } else {

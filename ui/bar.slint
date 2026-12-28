@@ -137,6 +137,7 @@ export component Bar inherits Window {
     in property <bool> muted;
     // Apps in the system tray; the tray button only shows when there are any.
     in property <int> tray-count;
+    in property <bool> eject-visible;
     in property <bool> tray-open;
 
     callback app-clicked(int);
@@ -147,6 +148,7 @@ export component Bar inherits Window {
     callback volume-clicked();
     callback volume-scrolled(float);
     callback tray-clicked();
+    callback eject-clicked();
 
     property <length> tile: icon-size + 14px;
     property <length> gap: 6px;
@@ -262,6 +264,12 @@ export component Bar inherits Window {
             }
             Rectangle { width: 4px; }
 
+            if root.eject-visible: TrayButton {
+                y: (root.height - self.height) / 2;
+                // Eject
+                commands: "M12 5l7 8H5zM5 18h14";
+                clicked => { root.eject-clicked(); }
+            }
             TrayButton {
                 y: (root.height - self.height) / 2;
                 // Ethernet jack

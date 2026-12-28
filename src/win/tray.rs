@@ -52,6 +52,10 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
+    fn is_windows_own(&self) -> bool {
+        self.exe.ends_with("\\explorer.exe") || self.exe == "explorer.exe"
+    }
+
     fn matches(&self, m: &TrayMessage) -> bool {
         match (&self.guid, &m.guid) {
             (Some(a), Some(b)) => a == b,
@@ -198,15 +202,58 @@ pub fn prune() {
 }
 
 /// Visible icons, in the order they were added: (key, tip, image, exe).
+/// Icons from running apps. Windows' own icons (volume, network, power,
+/// eject...) come from Explorer and are left out: the bar has its own.
 pub fn visible() -> Vec<(usize, String, Option<Image>, String)> {
     ICONS.with(|icons| {
         icons
             .borrow()
             .iter()
             .enumerate()
-            .filter(|(_, i)| !i.hidden)
+            .filter(|(_, i)| !i.hidden && !i.is_windows_own())
             .map(|(n, i)| (n, i.tip.clone(), i.image.clone(), i.exe.clone()))
             .collect()
+    })
+}
+
+/// Windows' "Safely Remove Hardware and Eject Media" icon, while it's showing.
+pub fn eject_index() -> Option<usize> {
+    ICONS.with(|icons| {
+        icons
+            .borrow()
+            .iter()
+            .position(|i| !i.hidden && i.is_windows_own() && is_eject_tip(&i.tip))
+    })
+}
+
+fn is_eject_tip(tip: &str) -> bool {
+    let t = tip.to_lowercase();
+    t.contains("safely remove") || t.contains("eject")
+}
+
+/// Every icon we hold, for the diagnostics file.
+pub fn report() -> String {
+    ICONS.with(|icons| {
+        let mut out = String::new();
+        for i in icons.borrow().iter() {
+            let guid = i
+                .guid
+                .map(|g| g.iter().map(|b| format!("{b:02x}")).collect::<String>())
+                .unwrap_or_else(|| "-".into());
+            out += &format!(
+                "{}\n    exe:     {}\n    guid:    {}\n    hidden:  {}  windows: {}\n",
+                if i.tip.is_empty() {
+                    "(no tooltip)"
+                } else {
+                    &i.tip
+                },
+                i.exe,
+                guid,
+                i.hidden,
+                i.is_windows_own()
+            );
+        }
+        out
     })
 }
 

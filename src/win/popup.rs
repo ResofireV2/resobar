@@ -134,10 +134,29 @@ pub fn place(h: isize, x: i32, y: i32, w: i32, height: i32) {
     }
 }
 
+thread_local! {
+    static FOCUSED_AT: std::cell::Cell<Option<(isize, std::time::Instant)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// True if `h` was opened (given focus) within the last moment. Focus often
+/// bounces back to the previous window right after a popup appears; that
+/// shouldn't count as clicking away.
+pub fn just_opened(h: isize) -> bool {
+    FOCUSED_AT.with(|f| {
+        matches!(f.get(), Some((w, t)) if w == h && t.elapsed() < std::time::Duration::from_millis(450))
+    })
+}
+
 /// Gives a popup keyboard focus, even when another app is in front.
 /// Windows normally refuses that unless we just received input, so we briefly
 /// share input state with the current foreground app.
 pub fn focus(h: isize) {
+    FOCUSED_AT.with(|f| f.set(Some((h, std::time::Instant::now()))));
+    focus_now(h);
+}
+
+fn focus_now(h: isize) {
     unsafe {
         let w = hwnd(h);
         let fg = GetForegroundWindow();
@@ -159,4 +178,9 @@ pub fn focus(h: isize) {
             let _ = AttachThreadInput(me, other, false);
         }
     }
+}
+
+/// Takes focus back after a bounce, without restarting the grace period.
+pub fn refocus(h: isize) {
+    focus_now(h);
 }

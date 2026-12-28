@@ -446,11 +446,10 @@ impl App {
         timers.push(clock);
 
         let guard = Timer::default();
-        guard.start(
-            TimerMode::Repeated,
-            Duration::from_secs(2),
-            shell::keep_windows_taskbar_hidden,
-        );
+        guard.start(TimerMode::Repeated, Duration::from_secs(2), || {
+            shell::keep_windows_taskbar_hidden();
+            shell::keep_docked();
+        });
         timers.push(guard);
 
         // Volume and network status.
@@ -995,6 +994,8 @@ impl App {
                     .unwrap_or("(not pinned)")
             );
         }
+        let _ = write!(out, "\nLAYOUT\n{}", shell::layout_report());
+        let _ = write!(out, "\nTRAY\n{}", tray::report());
         let path = config::dir().join("diagnostics.log");
         let _ = std::fs::create_dir_all(config::dir());
         if std::fs::write(&path, out).is_ok() {
@@ -1490,6 +1491,12 @@ impl App {
             self.volume_hwnd.get(),
             self.tray_hwnd.get(),
         ];
+        // Focus bounced away the instant the popup appeared (common when a
+        // maximized window was active): take it back instead of closing.
+        if ours.contains(&lost) && !ours.contains(&gained) && popup::just_opened(lost) {
+            Timer::single_shot(Duration::from_millis(30), move || popup::refocus(lost));
+            return;
+        }
         if lost == self.menu_hwnd.get() && self.is_visible(Popup::Menu) {
             self.menu_action.borrow_mut().take();
             let _ = self.menu.hide();
@@ -1835,6 +1842,12 @@ fn on_tray_change() {
 
 impl App {
     fn wire_tray(self: &Rc<Self>) {
+        self.bar.on_eject_clicked(|| {
+            with_app(|a| a.hide_popups());
+            if let Some(idx) = tray::eject_index() {
+                tray::click(idx, tray::Click::Left);
+            }
+        });
         self.bar.on_tray_clicked(|| {
             with_app(|a| {
                 if a.is_visible(Popup::Tray) {
@@ -1867,6 +1880,7 @@ impl App {
     fn update_tray(&self) {
         let count = tray::visible().len();
         self.bar.set_tray_count(count as i32);
+        self.bar.set_eject_visible(tray::eject_index().is_some());
         if self.is_visible(Popup::Tray) {
             if count == 0 {
                 self.hide_popups();
