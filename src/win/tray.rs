@@ -431,6 +431,31 @@ unsafe extern "system" fn child_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: 
     DefWindowProcW(h, msg, wparam, lparam)
 }
 
+/// Makes sure apps reach our tray: if the first "Shell_TrayWnd" an app would
+/// find isn't ours, move ours in front and ask everyone to re-send their
+/// icons. Returns true if it had to.
+pub fn ensure_found() -> bool {
+    let ours = OUR_TRAY.load(Ordering::SeqCst);
+    if ours == 0 {
+        return false;
+    }
+    let first = unsafe { FindWindowExW(None, None, w!("Shell_TrayWnd"), None) }
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    if first == ours {
+        return false;
+    }
+    keep_on_top();
+    broadcast_taskbar_created();
+    true
+}
+
+/// Asks every app to re-send its icons (after making sure they'll reach us).
+pub fn ask_again() {
+    keep_on_top();
+    broadcast_taskbar_created();
+}
+
 /// Asks every app to re-add its tray icons (to whichever tray is current).
 pub fn broadcast_taskbar_created() {
     unsafe {

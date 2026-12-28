@@ -532,10 +532,18 @@ impl App {
         if self.state.borrow().cfg.system_tray && tray::start(on_tray_change) {
             let keep = Timer::default();
             keep.start(TimerMode::Repeated, Duration::from_secs(2), || {
-                tray::keep_on_top();
+                if !tray::ensure_found() {
+                    tray::keep_on_top();
+                }
                 tray::prune();
             });
             timers.push(keep);
+            // Apps answer the startup request at their own pace, and an answer
+            // can land in Windows' hidden tray instead of ours. Ask a few more
+            // times while things settle; icons already listed just update.
+            for secs in [2, 6, 15] {
+                Timer::single_shot(Duration::from_secs(secs), tray::ask_again);
+            }
         }
 
         let wall = Timer::default();
