@@ -112,6 +112,8 @@ struct App {
     /// Tray icon indices shown in the tray popup, in row order.
     shown_tray: RefCell<Vec<usize>>,
     appearance_tab: Cell<i32>,
+    /// Finishes an icon-size change once the slider stops moving.
+    size_settle: Timer,
     /// Colors taken from the wallpaper (bar, accent), once worked out.
     wall_colors: Cell<Option<(slint::Color, slint::Color)>>,
     wall_stamp: RefCell<Option<(std::path::PathBuf, std::time::SystemTime)>>,
@@ -198,6 +200,7 @@ pub fn main() {
         tray_hwnd: Cell::new(0),
         shown_tray: RefCell::new(Vec::new()),
         appearance_tab: Cell::new(0),
+        size_settle: Timer::default(),
         wall_colors: Cell::new(None),
         wall_stamp: RefCell::new(None),
         visible: RefCell::new(Vec::new()),
@@ -1624,8 +1627,20 @@ impl App {
                 if (a.state.borrow().cfg.icon_size - v).abs() < 0.5 {
                     return;
                 }
-                a.change(|c| c.icon_size = v.clamp(32.0, 72.0));
-                shell::set_bar_height(bar_height(&a.state.borrow().cfg));
+                // While sliding, only resize the bar. Saving and refitting
+                // maximized windows wait until the slider settles: those
+                // notify every open window and are too slow to do per step.
+                a.state.borrow_mut().cfg.icon_size = v.clamp(32.0, 72.0);
+                a.apply_style();
+                a.appearance.set_icon_size(a.state.borrow().cfg.icon_size);
+                shell::resize_bar(bar_height(&a.state.borrow().cfg));
+                a.size_settle
+                    .start(TimerMode::SingleShot, Duration::from_millis(350), || {
+                        with_app(|a| {
+                            a.state.borrow().cfg.save();
+                            shell::set_bar_height(bar_height(&a.state.borrow().cfg));
+                        })
+                    });
             })
         });
         ui.on_pick_start(|i| {

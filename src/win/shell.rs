@@ -38,6 +38,8 @@ static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Bar height in logical pixels (scaled by the monitor's DPI when applied).
 static BAR_HEIGHT_LOGICAL: AtomicU32 = AtomicU32::new(0);
 static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the size slider is moving; screen space is reserved once it stops.
+static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 fn hwnd_from(v: isize) -> HWND {
@@ -139,8 +141,41 @@ pub fn become_appbar(hwnd: HWND, height_logical: f32) {
 
 /// Changes the bar height (e.g. after the icon size changed) and re-docks it.
 pub fn set_bar_height(height_logical: f32) {
+    RESIZING.store(false, Ordering::SeqCst);
     BAR_HEIGHT_LOGICAL.store(height_logical.round() as u32, Ordering::SeqCst);
     position_appbar();
+}
+
+/// Moves and resizes the bar only, without reserving screen space. Used while
+/// the size slider is moving; `set_bar_height` follows once it stops.
+pub fn resize_bar(height_logical: f32) {
+    RESIZING.store(true, Ordering::SeqCst);
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let height = (height_logical * dpi as f32 / 96.0).round() as i32;
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let m = info.rcMonitor;
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            m.left,
+            m.bottom - height,
+            m.right - m.left,
+            height,
+            SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// Reserves the bottom strip of the primary monitor and moves the bar into it.
@@ -200,7 +235,10 @@ pub fn keep_docked() {
         return;
     }
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || FULLSCREEN.load(Ordering::SeqCst) {
+        if !IsWindowVisible(hwnd).as_bool()
+            || FULLSCREEN.load(Ordering::SeqCst)
+            || RESIZING.load(Ordering::SeqCst)
+        {
             return;
         }
         let dpi = GetDpiForWindow(hwnd).max(96);
