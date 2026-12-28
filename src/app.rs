@@ -23,12 +23,12 @@ use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
-    apps, audio, catalog, colorpick, hotkey, icons, keyhook, network, pins, popup, shell, tray,
-    wallpaper, watchdog,
+    apps, audio, catalog, colorpick, hotkey, icons, keyhook, media, network, pins, popup, shell,
+    tray, wallpaper, watchdog,
 };
 use crate::{
-    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MenuItem, MenuWin, Swatch, TrayEntry,
-    TrayPopup, VolumePopup,
+    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MediaPopup, MenuItem, MenuWin, Swatch,
+    TrayEntry, TrayPopup, VolumePopup,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -92,6 +92,7 @@ enum Popup {
     Menu,
     Volume,
     Tray,
+    Media,
 }
 
 struct App {
@@ -102,6 +103,7 @@ struct App {
     appearance: Appearance,
     volume: VolumePopup,
     tray_popup: TrayPopup,
+    media: MediaPopup,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
@@ -109,6 +111,12 @@ struct App {
     appearance_hwnd: Cell<isize>,
     volume_hwnd: Cell<isize>,
     tray_hwnd: Cell<isize>,
+    media_hwnd: Cell<isize>,
+    /// Commands for the media thread, once it's running.
+    media_tx: RefCell<Option<std::sync::mpsc::Sender<media::Cmd>>>,
+    /// What's playing, and when that was read (to move the progress bar along).
+    media_now: RefCell<Option<(media::Snapshot, std::time::Instant)>>,
+    media_tick: Timer,
     /// Tray icon indices shown in the tray popup, in row order.
     shown_tray: RefCell<Vec<usize>>,
     appearance_tab: Cell<i32>,
@@ -185,6 +193,8 @@ pub fn main() {
         .unwrap_or_else(|e| fail(&format!("Couldn't create the volume popup: {e}")));
     let tray_popup =
         TrayPopup::new().unwrap_or_else(|e| fail(&format!("Couldn't create the tray popup: {e}")));
+    let media_popup = MediaPopup::new()
+        .unwrap_or_else(|e| fail(&format!("Couldn't create the media panel: {e}")));
 
     let app = Rc::new(App {
         bar,
@@ -194,6 +204,7 @@ pub fn main() {
         appearance,
         volume,
         tray_popup,
+        media: media_popup,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
@@ -201,6 +212,10 @@ pub fn main() {
         appearance_hwnd: Cell::new(0),
         volume_hwnd: Cell::new(0),
         tray_hwnd: Cell::new(0),
+        media_hwnd: Cell::new(0),
+        media_tx: RefCell::new(None),
+        media_now: RefCell::new(None),
+        media_tick: Timer::default(),
         shown_tray: RefCell::new(Vec::new()),
         appearance_tab: Cell::new(0),
         toned: RefCell::new(HashMap::new()),
@@ -242,6 +257,7 @@ pub fn main() {
         app.appearance.window(),
         app.volume.window(),
         app.tray_popup.window(),
+        app.media.window(),
     ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
@@ -254,6 +270,7 @@ pub fn main() {
     let _ = app.appearance.show();
     let _ = app.volume.show();
     let _ = app.tray_popup.show();
+    let _ = app.media.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -280,19 +297,22 @@ pub fn main() {
                     native(a.appearance.window())?,
                     native(a.volume.window())?,
                     native(a.tray_popup.window())?,
+                    native(a.media.window())?,
                 ))
             });
             match handles.flatten() {
-                Some((bar, launcher, all, menu, appearance, volume, tray_popup)) => {
+                Some((bar, launcher, all, menu, appearance, volume, tray_popup, media_popup)) => {
                     started.set(true);
                     with_app(|a| {
                         a.appearance_hwnd.set(appearance);
                         a.volume_hwnd.set(volume);
                         a.tray_hwnd.set(tray_popup);
+                        a.media_hwnd.set(media_popup);
                         let _ = a.appearance.hide();
                         let _ = a.volume.hide();
                         let _ = a.tray_popup.hide();
-                        for h in [appearance, volume, tray_popup] {
+                        let _ = a.media.hide();
+                        for h in [appearance, volume, tray_popup, media_popup] {
                             popup::prepare(h, (0x2A, 0x30, 0x42));
                         }
                         a.start(bar, launcher, all, menu);
@@ -413,6 +433,9 @@ impl App {
         self.bar.set_apps(ModelRc::from(model));
         self.refresh();
         self.wire_callbacks();
+        if self.state.borrow().cfg.media_player {
+            self.start_media();
+        }
 
         // Windows key.
         if self.state.borrow().cfg.windows_key {
@@ -591,6 +614,8 @@ impl App {
         self.volume.set_panel(panel);
         self.tray_popup.set_accent(accent);
         self.tray_popup.set_panel(panel);
+        self.media.set_accent(accent);
+        self.media.set_panel(panel);
     }
 
     fn wire_callbacks(self: &Rc<Self>) {
@@ -683,6 +708,7 @@ impl App {
         self.wire_appearance();
         self.wire_volume();
         self.wire_tray();
+        self.wire_media();
 
         // Menu
         self.menu.on_chosen(|id| {
@@ -718,6 +744,7 @@ impl App {
             self.appearance_hwnd.get(),
             self.volume_hwnd.get(),
             self.tray_hwnd.get(),
+            self.media_hwnd.get(),
         ];
 
         let target = self.tone_target();
@@ -1545,6 +1572,9 @@ impl App {
         let _ = self.all.hide();
         let _ = self.volume.hide();
         let _ = self.tray_popup.hide();
+        let _ = self.media.hide();
+        self.media_tick.stop();
+        self.bar.set_media_open(false);
         self.bar.set_tray_open(false);
         self.visible.borrow_mut().clear();
         self.bar.set_launcher_open(false);
@@ -1576,6 +1606,7 @@ impl App {
             self.menu_hwnd.get(),
             self.volume_hwnd.get(),
             self.tray_hwnd.get(),
+            self.media_hwnd.get(),
         ];
         // Focus bounced away the instant the popup appeared (common when a
         // maximized window was active): take it back instead of closing.
@@ -1599,6 +1630,7 @@ impl App {
                         a.menu_hwnd.get(),
                         a.volume_hwnd.get(),
                         a.tray_hwnd.get(),
+                        a.media_hwnd.get(),
                     ];
                     if !ours.contains(&fg) {
                         a.hide_popups();
@@ -1672,6 +1704,7 @@ impl App {
         ui.set_start_pos(start_pos_index(&cfg.start_position));
         ui.set_align_index(i32::from(cfg.icon_align == "left"));
         ui.set_launcher_pos(i32::from(cfg.launcher_position == "center"));
+        ui.set_media_player(cfg.media_player);
         ui.set_match_wallpaper(cfg.match_wallpaper);
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
             palette
@@ -1778,6 +1811,17 @@ impl App {
                 a.change(|c| {
                     c.launcher_position = if i == 1 { "center" } else { "above-start" }.into()
                 })
+            })
+        });
+        ui.on_toggle_media(|| {
+            with_app(|a| {
+                a.change(|c| c.media_player = !c.media_player);
+                if a.state.borrow().cfg.media_player {
+                    a.start_media();
+                    a.show_media();
+                } else {
+                    a.bar.set_media_visible(false);
+                }
             })
         });
         ui.on_toggle_match(|| {
@@ -2339,4 +2383,251 @@ const START_POSITIONS: [&str; 3] = ["far-left", "left-of-icons", "right-of-icons
 
 fn start_pos_index(id: &str) -> i32 {
     START_POSITIONS.iter().position(|p| *p == id).unwrap_or(0) as i32
+}
+
+// ---------------------------------------------------------------------------
+// Media: what's playing
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// Starts watching Windows' media controls (once).
+    fn start_media(&self) {
+        if self.media_tx.borrow().is_some() {
+            return;
+        }
+        let tx = media::start(|snap| with_app(|a| a.on_media(snap)));
+        *self.media_tx.borrow_mut() = Some(tx);
+    }
+
+    fn media_cmd(&self, cmd: media::Cmd) {
+        if let Some(tx) = self.media_tx.borrow().as_ref() {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    fn on_media(&self, snap: Option<media::Snapshot>) {
+        *self.media_now.borrow_mut() = snap.map(|s| (s, std::time::Instant::now()));
+        self.show_media();
+    }
+
+    /// Puts the current state on the pill and, if it's open, the panel.
+    fn show_media(&self) {
+        let on = self.state.borrow().cfg.media_player;
+        let now = self.media_now.borrow();
+        let Some((snap, _)) = now.as_ref().filter(|_| on) else {
+            drop(now);
+            self.bar.set_media_visible(false);
+            if self.is_visible(Popup::Media) {
+                self.hide_popups();
+            }
+            return;
+        };
+        let art = snap.art.as_ref().map(|a| {
+            Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                &a.rgba, a.width, a.height,
+            ))
+        });
+        let b = &self.bar;
+        b.set_media_visible(true);
+        b.set_media_title(snap.title.clone().into());
+        b.set_media_artist(snap.artist.clone().into());
+        b.set_media_has_art(art.is_some());
+        b.set_media_art(art.clone().unwrap_or_default());
+        b.set_media_playing(snap.playing);
+
+        let m = &self.media;
+        m.set_source(self.media_source_name(&snap.source).into());
+        m.set_track_title(snap.title.clone().into());
+        m.set_artist(snap.artist.clone().into());
+        m.set_album(snap.album.clone().into());
+        m.set_has_art(art.is_some());
+        m.set_art(art.unwrap_or_default());
+        m.set_playing(snap.playing);
+        m.set_can_play_pause(snap.can_play_pause);
+        m.set_can_prev(snap.can_prev);
+        m.set_can_next(snap.can_next);
+        m.set_can_shuffle(snap.can_shuffle);
+        m.set_can_repeat(snap.can_repeat);
+        m.set_can_seek(snap.can_seek);
+        m.set_shuffle(snap.shuffle);
+        m.set_repeat(snap.repeat as i32);
+        m.set_has_timeline(snap.duration > 0.0);
+        drop(now);
+        self.tick_media();
+    }
+
+    /// Moves the progress bar along to now.
+    fn tick_media(&self) {
+        let now = self.media_now.borrow();
+        let Some((snap, at)) = now.as_ref() else {
+            return;
+        };
+        let mut pos = snap.position;
+        if snap.playing {
+            pos += at.elapsed().as_secs_f64();
+        }
+        let pos = pos.min(snap.duration);
+        let m = &self.media;
+        m.set_progress(if snap.duration > 0.0 {
+            (pos / snap.duration) as f32
+        } else {
+            0.0
+        });
+        m.set_position_text(clock_text(pos).into());
+        m.set_duration_text(clock_text(snap.duration).into());
+    }
+
+    /// A readable name for the app that's playing.
+    fn media_source_name(&self, source: &str) -> String {
+        let id = source.to_lowercase();
+        let catalog = self.catalog.borrow();
+        if id.contains('!') {
+            let key = format!(r"shell:appsfolder\{id}");
+            if let Some(c) = catalog.iter().find(|c| c.launch.eq_ignore_ascii_case(&key)) {
+                return c.name.clone();
+            }
+        }
+        let exe = if id.ends_with(".exe") {
+            id.clone()
+        } else {
+            format!("{id}.exe")
+        };
+        let mut by_exe = catalog.iter().filter(|c| {
+            c.exe
+                .as_deref()
+                .is_some_and(|e| e.ends_with(&format!(r"\{exe}")))
+        });
+        if let (Some(c), None) = (by_exe.next(), by_exe.next()) {
+            return c.name.clone();
+        }
+        // "Spotify.exe" -> "Spotify"; "Microsoft.ZuneMusic_8wekyb3d8bbwe!App" -> "Microsoft.ZuneMusic".
+        let name = source.split('!').next().unwrap_or(source);
+        let name = name.split('_').next().unwrap_or(name);
+        name.trim_end_matches(".exe")
+            .trim_end_matches(".EXE")
+            .to_string()
+    }
+
+    /// Brings the playing app to the front (or starts it).
+    fn open_media_source(&self) {
+        let Some(source) = self
+            .media_now
+            .borrow()
+            .as_ref()
+            .map(|(s, _)| s.source.to_lowercase())
+        else {
+            return;
+        };
+        let exe = if source.ends_with(".exe") {
+            source.clone()
+        } else {
+            format!("{source}.exe")
+        };
+        let hit = apps::list_windows(self.own.get()).into_iter().find(|w| {
+            w.aumid
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&source))
+                || w.exe.ends_with(&format!(r"\{exe}"))
+        });
+        self.hide_popups();
+        match hit {
+            Some(w) => apps::activate(w.hwnd),
+            None if source.contains('!') => {
+                apps::launch(&format!(r"shell:AppsFolder\{source}"), None)
+            }
+            None => {}
+        }
+    }
+
+    fn open_media(&self) {
+        if self.media_hwnd.get() == 0 || self.media_now.borrow().is_none() {
+            return;
+        }
+        self.hide_popups();
+        self.show_media();
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let mon = popup::monitor_area();
+        let (w, h) = ((380.0 * s) as i32, (304.0 * s) as i32);
+        // Centered over the pill, kept on screen.
+        let pill_mid =
+            bar.left + ((self.bar.get_media_x() + self.bar.get_media_w() / 2.0) * s) as i32;
+        let x = (pill_mid - w / 2)
+            .min(mon.right - w - (10.0 * s) as i32)
+            .max(mon.left + (10.0 * s) as i32);
+        let y = bar.top - h - (10.0 * s) as i32;
+        popup::place(self.media_hwnd.get(), x, y, w, h);
+        let _ = self.media.show();
+        popup::place(self.media_hwnd.get(), x, y, w, h);
+        popup::focus(self.media_hwnd.get());
+        self.set_visible(Popup::Media, true);
+        self.bar.set_media_open(true);
+        // The progress bar only needs moving while the panel is open.
+        self.media_tick
+            .start(TimerMode::Repeated, Duration::from_millis(500), || {
+                with_app(|a| a.tick_media())
+            });
+    }
+
+    fn wire_media(self: &Rc<Self>) {
+        self.bar.on_media_clicked(|| {
+            with_app(|a| {
+                if a.is_visible(Popup::Media) {
+                    a.hide_popups();
+                } else {
+                    a.open_media();
+                }
+            })
+        });
+        let m = &self.media;
+        m.on_play_pause(|| with_app(|a| a.media_cmd(media::Cmd::PlayPause)));
+        m.on_next(|| with_app(|a| a.media_cmd(media::Cmd::Next)));
+        m.on_prev(|| with_app(|a| a.media_cmd(media::Cmd::Prev)));
+        m.on_toggle_shuffle(|| {
+            with_app(|a| {
+                let on = a.media.get_shuffle();
+                a.media.set_shuffle(!on);
+                a.media_cmd(media::Cmd::Shuffle(!on));
+            })
+        });
+        m.on_cycle_repeat(|| {
+            with_app(|a| {
+                // Off -> whole list -> one track -> off.
+                let next = match a.media.get_repeat() {
+                    0 => 2,
+                    2 => 1,
+                    _ => 0,
+                };
+                a.media.set_repeat(next);
+                a.media_cmd(media::Cmd::Repeat(next as u8));
+            })
+        });
+        m.on_seek(|f| {
+            with_app(|a| {
+                let target = a.media_now.borrow_mut().as_mut().map(|(s, at)| {
+                    // Show the jump right away.
+                    s.position = s.duration * f as f64;
+                    *at = std::time::Instant::now();
+                    s.position
+                });
+                if let Some(secs) = target {
+                    a.tick_media();
+                    a.media_cmd(media::Cmd::Seek(secs));
+                }
+            })
+        });
+        m.on_open_player(|| with_app(|a| a.open_media_source()));
+        m.on_dismiss(|| with_app(|a| a.hide_popups()));
+    }
+}
+
+/// 83.4 -> "1:23"; 3725 -> "1:02:05".
+fn clock_text(secs: f64) -> String {
+    let t = secs.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }

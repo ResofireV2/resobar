@@ -26,6 +26,7 @@ export component Appearance inherits Window {
     in property <int> start-pos; // 0 far left, 1 left of icons, 2 right of icons
     in property <int> align-index; // 0 centered, 1 left
     in property <int> launcher-pos; // 0 above Start, 1 center of screen
+    in property <bool> media-player;
 
     // Colors
     in property <bool> match-wallpaper;
@@ -43,6 +44,7 @@ export component Appearance inherits Window {
     callback pick-start-pos(int);
     callback pick-align(int);
     callback pick-launcher-pos(int);
+    callback toggle-media();
     callback toggle-match();
     callback pick-bar(int);
     callback pick-accent(int);
@@ -230,6 +232,37 @@ export component Appearance inherits Window {
                                 Segment { horizontal-stretch: 1; label: "Center of screen"; selected: root.launcher-pos == 1; accent: root.accent; clicked => { root.pick-launcher-pos(1); } }
                             }
                         }
+                    }
+
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: root.media-player ? root.accent.with-alpha(0.55) : #ffffff1a;
+                        background: root.media-player ? root.accent.with-alpha(0.08) : #ffffff06;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            Text { text: "Media player"; font-size: 14px; font-weight: 600; color: #E8ECF5; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 44px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: root.media-player ? root.accent : #ffffff2e;
+                                Rectangle {
+                                    x: root.media-player ? parent.width - self.width - 3px : 3px;
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 9px;
+                                    background: #ffffff;
+                                    animate x { duration: 150ms; }
+                                }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-media(); } }
                     }
                 }
 

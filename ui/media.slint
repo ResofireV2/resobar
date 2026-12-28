@@ -1,0 +1,287 @@
+import { IconButton } from "common.slint";
+
+// One round control button (previous, next, shuffle, repeat).
+component MediaButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    in property <color> accent;
+    callback clicked();
+
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: ta.has-hover && root.enabled ? #ffffff14 : transparent;
+    opacity: root.enabled ? 1 : 0.35;
+    Path {
+        width: root.filled ? 20px : 18px;
+        height: root.filled ? 20px : 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        fill: root.filled ? #E8ECF5 : transparent;
+        stroke: root.filled ? transparent : (root.active ? root.accent : #C9D1E3);
+        stroke-width: 2.2px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Now playing: what's playing, a progress bar and the controls.
+export component MediaPopup inherits Window {
+    title: "Resobar Media";
+    no-frame: true;
+    always-on-top: true;
+    width: 380px;
+    height: 304px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+
+    in property <string> source;
+    in property <string> track-title;
+    in property <string> artist;
+    in property <string> album;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> playing;
+    in property <float> progress; // 0..1
+    in property <string> position-text;
+    in property <string> duration-text;
+    in property <bool> has-timeline;
+    in property <bool> can-play-pause: true;
+    in property <bool> can-prev: true;
+    in property <bool> can-next: true;
+    in property <bool> can-shuffle;
+    in property <bool> can-repeat;
+    in property <bool> can-seek;
+    in property <bool> shuffle;
+    in property <int> repeat; // 0 off, 1 one track, 2 the list
+
+    callback play-pause();
+    callback prev();
+    callback next();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback seek(float);
+    callback open-player();
+    callback dismiss();
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            if (ev.text == " ") { root.play-pause(); return accept; }
+            if (ev.text == Key.RightArrow && root.can-next) { root.next(); return accept; }
+            if (ev.text == Key.LeftArrow && root.can-prev) { root.prev(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 16px;
+
+            // Which app is playing, and a button to bring it up.
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 6px;
+                    background: root.accent.with-alpha(0.2);
+                    Path {
+                        width: 13px;
+                        height: 13px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M19 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0";
+                        stroke: root.accent;
+                        stroke-width: 2.4px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: root.source;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5";
+                    tip: "Open";
+                    tip-side: "right";
+                    clicked => { root.open-player(); }
+                }
+            }
+
+            // Art and track.
+            HorizontalLayout {
+                spacing: 16px;
+                Rectangle {
+                    width: 96px;
+                    height: 96px;
+                    border-radius: 16px;
+                    clip: true;
+                    background: root.accent.with-alpha(0.16);
+                    if root.has-art: Image {
+                        width: 96px;
+                        height: 96px;
+                        source: root.art;
+                        image-fit: cover;
+                    }
+                    if !root.has-art: Path {
+                        width: 40px;
+                        height: 40px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M19 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0";
+                        stroke: root.accent;
+                        stroke-width: 1.8px;
+                        fill: transparent;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: root.track-title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #E8ECF5;
+                        wrap: word-wrap;
+                        max-height: 46px;
+                        overflow: elide;
+                    }
+                    if root.artist != "": Text {
+                        text: root.artist;
+                        font-size: 14px;
+                        color: #A4ADC2;
+                        overflow: elide;
+                    }
+                    if root.album != "": Text {
+                        text: root.album;
+                        font-size: 12px;
+                        color: #8B94AA;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Progress. Click to jump, if the app allows it.
+            VerticalLayout {
+                spacing: 6px;
+                opacity: root.has-timeline ? 1 : 0;
+                Rectangle {
+                    height: 10px;
+                    Rectangle {
+                        y: 2.5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: #ffffff1f;
+                    }
+                    Rectangle {
+                        x: 0;
+                        y: 2.5px;
+                        height: 5px;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        border-radius: 2.5px;
+                        background: root.accent;
+                    }
+                    TouchArea {
+                        enabled: root.can-seek && root.has-timeline;
+                        mouse-cursor: root.can-seek ? pointer : default;
+                        clicked => { root.seek(clamp(self.mouse-x / self.width, 0, 1)); }
+                    }
+                }
+                HorizontalLayout {
+                    Text { text: root.position-text; font-size: 11.5px; color: #A4ADC2; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.duration-text; font-size: 11.5px; color: #A4ADC2; }
+                }
+            }
+
+            // Controls.
+            HorizontalLayout {
+                alignment: center;
+                spacing: 14px;
+                MediaButton {
+                    y: 8px;
+                    icon: "M16 4h4v4M4 20L20 4M20 16v4h-4M15 15l5 5M4 4l5 5";
+                    enabled: root.can-shuffle;
+                    active: root.shuffle;
+                    accent: root.accent;
+                    clicked => { root.toggle-shuffle(); }
+                }
+                MediaButton {
+                    y: 8px;
+                    icon: "M6 5h2.5v14H6zM20 5v14L9.5 12z";
+                    filled: true;
+                    enabled: root.can-prev;
+                    clicked => { root.prev(); }
+                }
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 28px;
+                    background: root.accent;
+                    opacity: root.can-play-pause ? (ppta.has-hover ? 0.88 : 1) : 0.4;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: root.accent.with-alpha(0.33);
+                    Path {
+                        width: 24px;
+                        height: 24px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: root.playing ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5v14l11-7z";
+                        fill: #1A1206;
+                    }
+                    ppta := TouchArea {
+                        enabled: root.can-play-pause;
+                        mouse-cursor: pointer;
+                        clicked => { root.play-pause(); }
+                    }
+                }
+                MediaButton {
+                    y: 8px;
+                    icon: "M15.5 5H18v14h-2.5zM4 5v14l10.5-7z";
+                    filled: true;
+                    enabled: root.can-next;
+                    clicked => { root.next(); }
+                }
+                Rectangle {
+                    y: 8px;
+                    width: 40px;
+                    height: 40px;
+                    MediaButton {
+                        icon: "M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4";
+                        enabled: root.can-repeat;
+                        active: root.repeat != 0;
+                        accent: root.accent;
+                        clicked => { root.cycle-repeat(); }
+                    }
+                    // Repeat one track: a small "1".
+                    if root.repeat == 1: Rectangle {
+                        x: 26px;
+                        y: 4px;
+                        width: 13px;
+                        height: 13px;
+                        border-radius: 6.5px;
+                        background: root.accent;
+                        Text { text: "1"; font-size: 9px; font-weight: 700; color: #1A1206; }
+                    }
+                }
+            }
+        }
+    }
+}

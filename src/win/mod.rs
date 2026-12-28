@@ -5,6 +5,7 @@ pub mod colorpick;
 pub mod hotkey;
 pub mod icons;
 pub mod keyhook;
+pub mod media;
 pub mod network;
 pub mod pins;
 pub mod popup;
