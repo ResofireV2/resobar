@@ -206,6 +206,9 @@ component IconButton inherits Rectangle {
     in property <color> ink: #E8ECF5;
     in property <color> hover: #ffffff14;
     in property <color> ring: #ffffff1f;
+    in property <string> tip;
+    // Which way the tooltip lines up, so it stays inside the window.
+    in property <string> tip-side: "center"; // left, center or right
     callback clicked();
     width: 40px;
     height: 40px;
@@ -223,7 +226,38 @@ component IconButton inherits Rectangle {
         stroke-width: 2px;
         fill: transparent;
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); root.tip-shown = false; }
+        changed has-hover => {
+            if (!self.has-hover) { root.tip-shown = false; }
+        }
+    }
+
+    // Tooltip: shows above the button after a short hover.
+    property <bool> tip-shown;
+    Timer {
+        interval: 550ms;
+        running: ta.has-hover && !root.tip-shown && root.tip != "";
+        triggered => { root.tip-shown = true; }
+    }
+    if root.tip-shown: Rectangle {
+        y: -self.height - 6px;
+        x: root.tip-side == "left" ? 0 : (root.tip-side == "right" ? root.width - self.width : (root.width - self.width) / 2);
+        width: tip-text.preferred-width + 20px;
+        height: 28px;
+        border-radius: 8px;
+        background: #1D2333;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000066;
+        tip-text := Text {
+            text: root.tip;
+            font-size: 12.5px;
+            color: #E8ECF5;
+        }
+    }
 }
 
 // Icons for the buttons above.

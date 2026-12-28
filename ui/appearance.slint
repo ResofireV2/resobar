@@ -280,7 +280,7 @@ export component Appearance inherits Window {
                             Text { text: "Bar color"; font-size: 13px; color: #A4ADC2; vertical-alignment: center; }
                             Text { text: root.bar-name; font-size: 13px; color: #E8ECF5; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; }
-                            IconButton { icon: Icons.eyedropper; clicked => { root.custom-bar(); } }
+                            IconButton { icon: Icons.eyedropper; tip: "Custom color"; tip-side: "right"; clicked => { root.custom-bar(); } }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -300,7 +300,7 @@ export component Appearance inherits Window {
                             Text { text: "Accent"; font-size: 13px; color: #A4ADC2; vertical-alignment: center; }
                             Text { text: root.accent-name; font-size: 13px; color: #E8ECF5; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; }
-                            IconButton { icon: Icons.eyedropper; clicked => { root.custom-accent(); } }
+                            IconButton { icon: Icons.eyedropper; tip: "Custom color"; tip-side: "right"; clicked => { root.custom-accent(); } }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -319,10 +319,12 @@ export component Appearance inherits Window {
             Rectangle { height: 1px; background: #ffffff14; }
             HorizontalLayout {
                 spacing: 10px;
-                IconButton { icon: Icons.file-code; clicked => { root.open-config(); } }
+                IconButton { icon: Icons.file-code; tip: "Open config file"; tip-side: "left"; clicked => { root.open-config(); } }
                 Rectangle { horizontal-stretch: 1; }
                 IconButton {
                     icon: Icons.power;
+                    tip: "Exit Resobar";
+                    tip-side: "right";
                     ink: #FF9B8A;
                     hover: #FF8A7322;
                     ring: #FF8A7355;

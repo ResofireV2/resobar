@@ -160,10 +160,14 @@ export component Launcher inherits Window {
                 alignment: space-between;
                 IconButton {
                     icon: Icons.all-apps;
+                    tip: "All apps";
+                    tip-side: "left";
                     clicked => { root.show-all(); }
                 }
                 IconButton {
                     icon: Icons.settings;
+                    tip: "Settings";
+                    tip-side: "right";
                     clicked => { root.open-settings(); }
                 }
             }

@@ -112,6 +112,9 @@ struct App {
     /// Tray icon indices shown in the tray popup, in row order.
     shown_tray: RefCell<Vec<usize>>,
     appearance_tab: Cell<i32>,
+    /// Mono / Accent versions of icons, by icon key and color.
+    toned: RefCell<HashMap<(String, [u8; 3]), Image>>,
+    last_tone: Cell<Option<[u8; 3]>>,
     /// Finishes an icon-size change once the slider stops moving.
     size_settle: Timer,
     /// Colors taken from the wallpaper (bar, accent), once worked out.
@@ -200,6 +203,8 @@ pub fn main() {
         tray_hwnd: Cell::new(0),
         shown_tray: RefCell::new(Vec::new()),
         appearance_tab: Cell::new(0),
+        toned: RefCell::new(HashMap::new()),
+        last_tone: Cell::new(None),
         size_settle: Timer::default(),
         wall_colors: Cell::new(None),
         wall_stamp: RefCell::new(None),
@@ -504,16 +509,60 @@ impl App {
         )
     }
 
+    /// The color icons are tone-mapped to, for the Mono and Accent styles.
+    fn tone_target(&self) -> Option<[u8; 3]> {
+        let (_, accent) = self.colors();
+        match self.state.borrow().cfg.icon_style.as_str() {
+            "mono" => Some([0xB4, 0xBC, 0xCC]),
+            "accent" => Some([accent.red(), accent.green(), accent.blue()]),
+            _ => None,
+        }
+    }
+
+    /// A tone-mapped copy of `img`, worked out once per icon and color.
+    /// None if the image has no pixels to read (SVG).
+    fn toned_icon(&self, key: &str, img: &Image, rgb: [u8; 3]) -> Option<Image> {
+        let cache_key = (key.to_string(), rgb);
+        if let Some(t) = self.toned.borrow().get(&cache_key) {
+            return Some(t.clone());
+        }
+        let px = img.to_rgba8()?;
+        let out = crate::tone::tone_map(px.as_bytes(), (rgb[0], rgb[1], rgb[2]));
+        let toned = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &out,
+            px.width(),
+            px.height(),
+        ));
+        self.toned.borrow_mut().insert(cache_key, toned.clone());
+        Some(toned)
+    }
+
     fn apply_style(&self) {
+        self.apply_colors();
+        // Icon style or color changed: recolor the icons everywhere.
+        let target = self.tone_target();
+        if self.last_tone.get() != target {
+            self.last_tone.set(target);
+            self.toned.borrow_mut().clear();
+            self.state.borrow_mut().signature.clear();
+            self.refresh();
+            if self.is_visible(Popup::Launcher) {
+                self.fill_launcher();
+            }
+            if self.is_visible(Popup::AllApps) {
+                let f = self.all.get_filter();
+                self.fill_all_apps(&f);
+            }
+        }
+    }
+
+    fn apply_colors(&self) {
         let (bar_color, accent) = self.colors();
         let panel = lighten(bar_color, 0.035);
         let st = self.state.borrow();
         let cfg = &st.cfg;
-        let tint = match cfg.icon_style.as_str() {
-            "mono" => slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
-            "accent" => accent,
-            _ => slint::Color::from_argb_u8(0, 0, 0, 0),
-        };
+        // Icons are recolored in Rust (tone-mapped), not by the UI.
+        let tint = slint::Color::from_argb_u8(0, 0, 0, 0);
         let shape: slint::SharedString = cfg.shape.clone().into();
 
         self.bar.set_icon_size(cfg.icon_size);
@@ -671,6 +720,7 @@ impl App {
             self.tray_hwnd.get(),
         ];
 
+        let target = self.tone_target();
         let mut guard = self.state.borrow_mut();
         let st = &mut *guard;
         if fg != 0 && !ours.contains(&fg) {
@@ -745,16 +795,28 @@ impl App {
         let mut items = Vec::with_capacity(st.entries.len());
         for e in &st.entries {
             let pinned = e.pinned.map(|i| st.cfg.pinned[i].clone());
-            let icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
-            let tint = pinned.as_ref().and_then(|p| p.tint.clone());
+            let mut icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
+            let mut tint = pinned
+                .as_ref()
+                .and_then(|p| p.tint.as_deref())
+                .map(|t| config::color(t, slint::Color::from_rgb_u8(255, 255, 255)));
+            if let (Some(rgb), None, Some(img)) = (target, tint, icon.as_ref()) {
+                let key = pinned
+                    .as_ref()
+                    .and_then(|p| p.icon.clone())
+                    .unwrap_or_else(|| e.key.clone());
+                match self.toned_icon(&key, img, rgb) {
+                    Some(t) => icon = Some(t),
+                    // No pixels to work with (an SVG glyph): plain tint suits it.
+                    None => tint = Some(slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2])),
+                }
+            }
             items.push(AppItem {
                 name: e.name.clone().into(),
                 has_icon: icon.is_some(),
                 icon: icon.unwrap_or_default(),
                 has_tint: tint.is_some(),
-                tint: tint
-                    .map(|t| config::color(&t, slint::Color::from_rgb_u8(255, 255, 255)))
-                    .unwrap_or_default(),
+                tint: tint.unwrap_or_default(),
                 letter: letter(&e.name),
                 running: !e.windows.is_empty(),
                 focused: e.windows.contains(&focus),
@@ -917,6 +979,8 @@ impl App {
                         st.icons.clear();
                         st.signature.clear();
                     }
+                    a.toned.borrow_mut().clear();
+                    a.last_tone.set(None);
                     a.apply_style();
                     a.refresh();
                 }
@@ -1090,10 +1154,14 @@ impl App {
     }
 
     fn launch_item(&self, c: &CatalogApp, selected: bool) -> LaunchItem {
+        let icon = match (self.tone_target(), &c.image) {
+            (Some(rgb), Some(img)) => self.toned_icon(&c.launch, img, rgb).or(c.image.clone()),
+            _ => c.image.clone(),
+        };
         LaunchItem {
             name: c.name.clone().into(),
-            has_icon: c.image.is_some(),
-            icon: c.image.clone().unwrap_or_default(),
+            has_icon: icon.is_some(),
+            icon: icon.unwrap_or_default(),
             letter: letter(&c.name),
             selected,
         }
