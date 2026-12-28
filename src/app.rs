@@ -24,7 +24,7 @@ use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
     apps, audio, catalog, colorpick, hotkey, icons, keyhook, media, network, pins, popup, shell,
-    tray, wallpaper, watchdog,
+    tray, wallpaper, watchdog, winevents,
 };
 use crate::{
     AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MediaPopup, MenuItem, MenuWin, Swatch,
@@ -117,6 +117,11 @@ struct App {
     /// What's playing, and when that was read (to move the progress bar along).
     media_now: RefCell<Option<(media::Snapshot, std::time::Instant)>>,
     media_tick: Timer,
+    /// A refresh is already on its way (window events come in bursts).
+    refresh_pending: Cell<bool>,
+    clock: Timer,
+    /// The minute the clock shows, to catch up after sleep.
+    clock_minute: Cell<i64>,
     /// Tray icon indices shown in the tray popup, in row order.
     shown_tray: RefCell<Vec<usize>>,
     appearance_tab: Cell<i32>,
@@ -182,6 +187,25 @@ pub fn main() {
     }
 
     let cfg = Config::load_or_create(pins::import_windows_pins);
+
+    // Draw with the CPU by default. The bar and popups redraw rarely, and a GPU
+    // renderer would hold a graphics context (tens of MB) for every window,
+    // hidden or not. `renderer = "gpu"` in the config switches back.
+    let renderer = if cfg.renderer == "gpu" {
+        "femtovg"
+    } else {
+        "software"
+    };
+    if slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name(renderer.into())
+        .select()
+        .is_err()
+    {
+        let _ = slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .select();
+    }
     let bar = Bar::new().unwrap_or_else(|e| fail(&format!("Couldn't create the bar window: {e}")));
     let launcher =
         Launcher::new().unwrap_or_else(|e| fail(&format!("Couldn't create the launcher: {e}")));
@@ -216,6 +240,9 @@ pub fn main() {
         media_tx: RefCell::new(None),
         media_now: RefCell::new(None),
         media_tick: Timer::default(),
+        refresh_pending: Cell::new(false),
+        clock: Timer::default(),
+        clock_minute: Cell::new(-1),
         shown_tray: RefCell::new(Vec::new()),
         appearance_tab: Cell::new(0),
         toned: RefCell::new(HashMap::new()),
@@ -336,6 +363,8 @@ pub fn main() {
             app.timers.borrow_mut().clear();
         }
     });
+    winevents::unhook();
+    audio::unwatch();
     // Hand the tray back first, so apps re-adding icons reach Windows' tray.
     tray::stop();
     restore();
@@ -452,47 +481,37 @@ impl App {
         });
 
         let mut timers = Vec::new();
+        // Windows tells us when windows open, close or change focus. The slow
+        // poll is only a safety net for anything those events miss.
+        winevents::hook(|| with_app(|a| a.refresh_soon()));
         let poll = Timer::default();
-        poll.start(TimerMode::Repeated, Duration::from_millis(250), || {
+        poll.start(TimerMode::Repeated, Duration::from_secs(3), || {
             with_app(|a| a.refresh())
         });
         timers.push(poll);
 
-        let clock = Timer::default();
-        let tick = || {
-            with_app(|a| {
-                let now = chrono::Local::now();
-                let fmt = if a.state.borrow().cfg.clock_24h {
-                    "%H:%M"
-                } else {
-                    "%-I:%M %p"
-                };
-                a.bar.set_time_text(now.format(fmt).to_string().into());
-                a.bar
-                    .set_date_text(now.format("%a, %b %-d").to_string().into());
-            })
-        };
-        tick();
-        clock.start(TimerMode::Repeated, Duration::from_secs(1), tick);
-        timers.push(clock);
+        // The clock only changes once a minute, so it only wakes up then.
+        self.tick_clock();
 
         let guard = Timer::default();
         guard.start(TimerMode::Repeated, Duration::from_secs(2), || {
             shell::keep_windows_taskbar_hidden();
             shell::keep_docked();
+            // Timers can stall while the PC sleeps; fix the clock on waking.
+            with_app(|a| {
+                if a.clock_minute.get() != chrono::Local::now().timestamp() / 60 {
+                    a.tick_clock();
+                }
+            });
         });
         timers.push(guard);
 
-        // Volume and network status.
-        let sound = Timer::default();
-        sound.start(TimerMode::Repeated, Duration::from_millis(700), || {
-            with_app(|a| a.poll_volume())
-        });
-        timers.push(sound);
+        // Volume: Windows reports changes. Network: a cheap check now and then.
+        audio::watch(|| with_app(|a| a.poll_volume()));
         let net = Timer::default();
         let net_tick = || with_app(|a| a.bar.set_net_state(network::state()));
         net_tick();
-        net.start(TimerMode::Repeated, Duration::from_secs(4), net_tick);
+        net.start(TimerMode::Repeated, Duration::from_secs(5), net_tick);
         timers.push(net);
         self.poll_volume();
 
@@ -508,7 +527,7 @@ impl App {
         }
 
         let wall = Timer::default();
-        wall.start(TimerMode::Repeated, Duration::from_secs(8), || {
+        wall.start(TimerMode::Repeated, Duration::from_secs(30), || {
             with_app(|a| a.check_wallpaper())
         });
         timers.push(wall);
@@ -729,6 +748,40 @@ impl App {
 
     /// Rebuilds the button list from the open windows. Only touches the UI if
     /// something actually changed.
+    /// Refreshes shortly, once, however many window events arrive meanwhile.
+    fn refresh_soon(&self) {
+        if self.refresh_pending.replace(true) {
+            return;
+        }
+        Timer::single_shot(Duration::from_millis(40), || {
+            with_app(|a| {
+                a.refresh_pending.set(false);
+                a.refresh();
+            })
+        });
+    }
+
+    /// Shows the time and sets the next update for the start of the next minute.
+    fn tick_clock(&self) {
+        let now = chrono::Local::now();
+        let fmt = if self.state.borrow().cfg.clock_24h {
+            "%H:%M"
+        } else {
+            "%-I:%M %p"
+        };
+        self.bar.set_time_text(now.format(fmt).to_string().into());
+        self.bar
+            .set_date_text(now.format("%a, %b %-d").to_string().into());
+        self.clock_minute.set(now.timestamp() / 60);
+        let into_minute =
+            now.timestamp_subsec_millis() as u64 + (now.timestamp() % 60) as u64 * 1000;
+        let wait = 60_000u64.saturating_sub(into_minute) + 30;
+        self.clock
+            .start(TimerMode::SingleShot, Duration::from_millis(wait), || {
+                with_app(|a| a.tick_clock())
+            });
+    }
+
     fn refresh(&self) {
         let own = self.own.get();
         if own == 0 {
@@ -1009,6 +1062,7 @@ impl App {
                     a.toned.borrow_mut().clear();
                     a.last_tone.set(None);
                     a.apply_style();
+                    a.tick_clock();
                     a.refresh();
                 }
                 REIMPORT => {
@@ -1090,6 +1144,7 @@ impl App {
                     .unwrap_or("(not pinned)")
             );
         }
+        let _ = write!(out, "\nRESOURCES\n{}", shell::resource_report());
         let _ = write!(out, "\nLAYOUT\n{}", shell::layout_report());
         let _ = write!(out, "\nTRAY\n{}", tray::report());
         let path = config::dir().join("diagnostics.log");

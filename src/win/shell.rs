@@ -418,3 +418,41 @@ unsafe extern "system" fn subclass_proc(
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
+
+/// Resobar's own memory and CPU use, for the diagnostics file.
+pub fn resource_report() -> String {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    unsafe {
+        let me = GetCurrentProcess();
+        let mut mem = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let _ = GetProcessMemoryInfo(
+            me,
+            &mut mem as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
+            mem.cb,
+        );
+        let (mut c, mut e, mut k, mut u) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let _ = GetProcessTimes(me, &mut c, &mut e, &mut k, &mut u);
+        let secs = |f: FILETIME| {
+            ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000_000.0
+        };
+        let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
+        format!(
+            "memory in use (working set) {:.1} MB\nprivate memory {:.1} MB\nCPU time since start {:.1} s\n",
+            mb(mem.WorkingSetSize),
+            mb(mem.PrivateUsage),
+            secs(k) + secs(u)
+        )
+    }
+}

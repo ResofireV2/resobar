@@ -31,6 +31,8 @@ pub struct Config {
     pub launcher_position: String,
     /// Show what's playing (media pill and now-playing panel) by the tray.
     pub media_player: bool,
+    /// How windows are drawn: software (CPU, lighter) or gpu.
+    pub renderer: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -84,6 +86,7 @@ impl Default for Config {
             icon_align: "center".into(),
             launcher_position: "above-start".into(),
             media_player: false,
+            renderer: "software".into(),
             clock_24h: false,
             windows_key: true,
             system_tray: true,

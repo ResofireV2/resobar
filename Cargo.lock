@@ -3616,7 +3616,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resobar"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "image",
@@ -3627,6 +3627,7 @@ dependencies = [
  "slint-build",
  "toml 0.8.23",
  "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

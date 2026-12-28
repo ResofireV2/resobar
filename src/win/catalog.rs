@@ -17,8 +17,10 @@ use windows::Win32::UI::Shell::{
 
 use super::icons::{self, IconPixels};
 
-/// Icons in the launcher are at most this many pixels across (memory: ~36 KB each).
-const ICON_PX: u32 = 96;
+/// The biggest an app icon is drawn (All apps), in logical pixels. Icons are
+/// kept at this size for the screen's scaling and no bigger, since every app's
+/// icon stays in memory (48 px is about 9 KB each).
+const ICON_LOGICAL: u32 = 48;
 
 pub struct AppEntry {
     pub name: String,
@@ -36,9 +38,11 @@ pub fn load() -> Vec<AppEntry> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
+    let icon_px = (ICON_LOGICAL * dpi).div_ceil(96);
     let mut apps = enumerate().unwrap_or_default();
     for app in apps.iter_mut() {
-        app.icon = icons::icon_for_file(&app.launch).map(|px| px.scaled_to(ICON_PX));
+        app.icon = icons::icon_for_file(&app.launch).map(|px| px.scaled_to(icon_px));
     }
     unsafe { CoUninitialize() };
     apps
