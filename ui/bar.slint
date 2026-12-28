@@ -18,51 +18,93 @@ component AppTile inherits Rectangle {
     in property <string> shape;
     in property <color> accent;
     in property <color> icon-tint;
+    // Sideways offset while icons are being reordered.
+    in property <length> shift;
+    in property <bool> dragging;
+    in property <bool> drag-active;
     callback clicked();
     callback menu();
+    callback drag-started();
+    callback drag-moved(length);
+    callback drag-ended();
+
+    property <length> press-x;
+    property <bool> moved-far;
 
     width: tile;
     height: tile + 14px;
+    z: root.dragging ? 10 : 0;
 
-    tile-box := TileShape {
-        x: 0;
-        y: ta.has-hover ? 2px : 6px;
-        shape: root.shape;
-        size: root.tile;
-        fill: item.focused ? #ffffff1c : (ta.has-hover ? #ffffff18 : #ffffff0d);
-        edge: item.focused ? root.accent.with-alpha(0.7) : #ffffff1a;
-        animate y { duration: 150ms; easing: ease-out; }
-
-        if item.has-icon: Image {
-            source: item.icon;
-            width: root.tile * 0.7;
-            height: root.tile * 0.7;
-            image-fit: contain;
-            colorize: item.has-tint ? item.tint : root.icon-tint;
-        }
-        if !item.has-icon: Text {
-            text: item.letter;
-            font-size: root.tile * 0.4;
-            font-weight: 700;
-            color: #E8ECF5;
-        }
-    }
-
-    // Running / focused indicator under the tile.
+    // Everything visible moves with `shift`; the click area stays put.
     Rectangle {
-        y: root.tile + 6px + 2px;
-        height: 3px;
-        width: item.focused ? 22px : (item.running ? 8px : 0px);
-        x: (root.tile - self.width) / 2;
-        border-radius: 1.5px;
-        background: item.focused ? root.accent : #E8ECF5b0;
-        animate width { duration: 180ms; easing: ease-out; }
+        x: root.shift;
+        width: root.tile;
+        height: root.height;
+        // Neighbors glide aside while dragging; everything settles at once on drop.
+        animate x { duration: root.drag-active && !root.dragging ? 160ms : 0ms; easing: ease-out; }
+
+        tile-box := TileShape {
+            x: 0;
+            y: root.dragging ? 0px : (ta.has-hover ? 2px : 6px);
+            shape: root.shape;
+            size: root.tile;
+            fill: item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d);
+            edge: root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a);
+            animate y { duration: 150ms; easing: ease-out; }
+
+            if item.has-icon: Image {
+                source: item.icon;
+                width: root.tile * 0.7;
+                height: root.tile * 0.7;
+                image-fit: contain;
+                colorize: item.has-tint ? item.tint : root.icon-tint;
+            }
+            if !item.has-icon: Text {
+                text: item.letter;
+                font-size: root.tile * 0.4;
+                font-weight: 700;
+                color: #E8ECF5;
+            }
+        }
+
+        // Running / focused indicator under the tile.
+        Rectangle {
+            y: root.tile + 6px + 2px;
+            height: 3px;
+            width: item.focused ? 22px : (item.running ? 8px : 0px);
+            x: (root.tile - self.width) / 2;
+            border-radius: 1.5px;
+            background: item.focused ? root.accent : #E8ECF5b0;
+            opacity: root.dragging ? 0 : 1;
+            animate width { duration: 180ms; easing: ease-out; }
+        }
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        clicked => {
+            // A drag isn't a click.
+            if (!root.moved-far) { root.clicked(); }
+        }
+        moved => {
+            if (self.pressed) {
+                if (!root.moved-far && Math.abs(self.mouse-x - root.press-x) > 6px) {
+                    root.moved-far = true;
+                    root.drag-started();
+                }
+                if (root.moved-far) {
+                    root.drag-moved(self.mouse-x - root.press-x);
+                }
+            }
+        }
         pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.press-x = self.mouse-x;
+                root.moved-far = false;
+            }
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && root.moved-far) {
+                root.drag-ended();
+            }
             if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
                 root.menu();
             }
@@ -198,6 +240,17 @@ export component Bar inherits Window {
     callback tray-clicked();
     callback eject-clicked();
     callback media-clicked();
+    callback app-moved(int, int); // from, to
+
+    // Reordering: pinned icons move among pinned ones, running among running.
+    in property <int> pinned-count;
+    property <int> drag-from: -1;
+    property <length> drag-dx;
+    property <int> drag-lo;
+    property <int> drag-hi;
+    property <length> step: root.tile + root.gap;
+    property <int> drag-to: root.drag-from < 0 ? -1
+        : Math.clamp(root.drag-from + Math.round(root.drag-dx / root.step), root.drag-lo, root.drag-hi);
 
     property <length> tile: icon-size + 14px;
     property <length> gap: 6px;
@@ -271,8 +324,29 @@ export component Bar inherits Window {
             shape: root.shape;
             accent: root.accent;
             icon-tint: root.icon-tint;
+            dragging: i == root.drag-from;
+            drag-active: root.drag-from >= 0;
+            // The dragged icon follows the mouse; the ones it passes make room.
+            shift: i == root.drag-from ? Math.clamp(root.drag-dx, (root.drag-lo - i) * root.step, (root.drag-hi - i) * root.step)
+                : (root.drag-from < 0 ? 0px
+                : (root.drag-from < i && i <= root.drag-to ? -root.step
+                : (root.drag-to <= i && i < root.drag-from ? root.step : 0px)));
             clicked => { root.app-clicked(i); }
             menu => { root.app-menu(i); }
+            drag-started => {
+                root.drag-from = i;
+                root.drag-lo = i < root.pinned-count ? 0 : root.pinned-count;
+                root.drag-hi = i < root.pinned-count ? root.pinned-count - 1 : root.apps.length - 1;
+                root.drag-dx = 0;
+            }
+            drag-moved(dx) => { root.drag-dx = dx; }
+            drag-ended => {
+                let from = root.drag-from;
+                let to = root.drag-to;
+                root.drag-from = -1;
+                root.drag-dx = 0;
+                if (from >= 0 && to != from) { root.app-moved(from, to); }
+            }
         }
 
         if root.start-pos == 2: StartButton {

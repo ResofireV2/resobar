@@ -671,6 +671,8 @@ impl App {
         self.bar.on_bar_menu(|| with_app(|a| a.bar_menu()));
         self.bar
             .on_start_clicked(|| with_app(|a| a.toggle_launcher()));
+        self.bar
+            .on_app_moved(|from, to| with_app(|a| a.move_app(from as usize, to as usize)));
 
         // Launcher
         self.launcher
@@ -881,6 +883,7 @@ impl App {
             }
         }
 
+        self.bar.set_pinned_count(st.cfg.pinned.len() as i32);
         let focus = st.last_fg;
         let signature: Vec<(String, usize, bool)> = entries
             .iter()
@@ -1208,6 +1211,38 @@ impl App {
             st.cfg.save();
             st.signature.clear();
         }
+    }
+
+    /// An icon was dragged from one place to another on the bar.
+    fn move_app(&self, from: usize, to: usize) {
+        {
+            let mut guard = self.state.borrow_mut();
+            let st = &mut *guard;
+            let pinned = st.cfg.pinned.len();
+            if from < pinned && to < pinned {
+                let p = st.cfg.pinned.remove(from);
+                st.cfg.pinned.insert(to, p);
+                st.cfg.save();
+            } else if from >= pinned && to >= pinned {
+                // Running apps that aren't pinned: kept in memory only.
+                let (Some(a), Some(b)) = (st.entries.get(from), st.entries.get(to)) else {
+                    return;
+                };
+                let (a, b) = (a.key.clone(), b.key.clone());
+                let (Some(fi), Some(ti)) = (
+                    st.order.iter().position(|k| *k == a),
+                    st.order.iter().position(|k| *k == b),
+                ) else {
+                    return;
+                };
+                let k = st.order.remove(fi);
+                st.order.insert(ti, k);
+            } else {
+                return;
+            }
+            st.signature.clear();
+        }
+        self.refresh();
     }
 
     fn unpin_from_taskbar(&self, idx: usize) {
