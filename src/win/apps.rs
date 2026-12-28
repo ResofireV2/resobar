@@ -113,6 +113,12 @@ fn is_taskbar_window(h: HWND, own: HWND) -> bool {
         if h == own || !IsWindowVisible(h).as_bool() {
             return false;
         }
+        // Never list Resobar's own windows (bar, popups, tray host).
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == windows::Win32::System::Threading::GetCurrentProcessId() {
+            return false;
+        }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let app_window = ex & WS_EX_APPWINDOW.0 != 0;
         if !app_window {

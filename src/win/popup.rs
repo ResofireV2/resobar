@@ -71,6 +71,17 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    // Stay a tool window (off taskbars and Alt+Tab) even when the window
+    // library rewrites the styles on show.
+    const WM_STYLECHANGING: u32 = 0x007C;
+    if msg == WM_STYLECHANGING
+        && wparam.0 as i32 == windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE.0
+    {
+        let ss = lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::STYLESTRUCT;
+        if let Some(ss) = unsafe { ss.as_mut() } {
+            ss.styleNew = (ss.styleNew | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        }
+    }
     if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
         let (lost, gained) = (h.0 as isize, lparam.0);
         if let Some(f) = ON_DEACTIVATE.get().copied() {
