@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsWindowVisible, IsZoomed, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPIF_SENDCHANGE,
-    SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SPI_SETWORKAREA, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -386,6 +386,22 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    const WM_MOUSEACTIVATE: u32 = 0x0021;
+    const MA_NOACTIVATE: isize = 3;
+    const WM_STYLECHANGING: u32 = 0x007C;
+    // Clicking the bar never takes focus from the app (or popup) you're in.
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE);
+    }
+    // Keep the bar's no-focus / tool-window styles even if the window
+    // library rewrites the styles later.
+    if msg == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
+        let ss = lparam.0 as *mut STYLESTRUCT;
+        if let Some(ss) = unsafe { ss.as_mut() } {
+            ss.styleNew =
+                (ss.styleNew | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !WS_EX_APPWINDOW.0;
+        }
+    }
     if msg == APPBAR_CALLBACK {
         match wparam.0 as u32 {
             x if x == ABN_POSCHANGED => position_appbar(),

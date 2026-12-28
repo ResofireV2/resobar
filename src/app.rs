@@ -119,6 +119,8 @@ struct App {
     media_tick: Timer,
     /// A refresh is already on its way (window events come in bursts).
     refresh_pending: Cell<bool>,
+    /// Popups that just closed because focus went elsewhere, and when.
+    click_away: RefCell<Option<(std::time::Instant, Vec<Popup>)>>,
     clock: Timer,
     /// The minute the clock shows, to catch up after sleep.
     clock_minute: Cell<i64>,
@@ -241,6 +243,7 @@ pub fn main() {
         media_now: RefCell::new(None),
         media_tick: Timer::default(),
         refresh_pending: Cell::new(false),
+        click_away: RefCell::new(None),
         clock: Timer::default(),
         clock_minute: Cell::new(-1),
         shown_tray: RefCell::new(Vec::new()),
@@ -469,7 +472,12 @@ impl App {
         // Windows key.
         if self.state.borrow().cfg.windows_key {
             keyhook::spawn(|| {
-                let _ = slint::invoke_from_event_loop(|| with_app(|a| a.toggle_launcher()));
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_app(|a| {
+                        a.click_away.borrow_mut().take();
+                        a.toggle_launcher()
+                    })
+                });
             });
         }
 
@@ -1398,7 +1406,18 @@ impl App {
     // Launcher
     // -----------------------------------------------------------------------
 
+    /// True if `p` closed a moment ago because you clicked away from it. A
+    /// click on its own bar button does that first, and shouldn't reopen it.
+    fn just_clicked_away(&self, p: Popup) -> bool {
+        matches!(&*self.click_away.borrow(),
+            Some((at, open)) if open.contains(&p) && at.elapsed() < Duration::from_millis(400))
+    }
+
     fn toggle_launcher(self: &Rc<Self>) {
+        if self.just_clicked_away(Popup::Launcher) {
+            self.click_away.borrow_mut().take();
+            return;
+        }
         if self.is_visible(Popup::Launcher) {
             self.hide_popups();
         } else {
@@ -1688,6 +1707,10 @@ impl App {
                         a.media_hwnd.get(),
                     ];
                     if !ours.contains(&fg) {
+                        let open = a.visible.borrow().clone();
+                        if !open.is_empty() {
+                            *a.click_away.borrow_mut() = Some((std::time::Instant::now(), open));
+                        }
                         a.hide_popups();
                     }
                 })
@@ -1966,7 +1989,9 @@ impl App {
     fn wire_volume(self: &Rc<Self>) {
         self.bar.on_volume_clicked(|| {
             with_app(|a| {
-                if a.is_visible(Popup::Volume) {
+                if a.just_clicked_away(Popup::Volume) {
+                    a.click_away.borrow_mut().take();
+                } else if a.is_visible(Popup::Volume) {
                     a.hide_popups();
                 } else {
                     a.open_volume();
@@ -2080,7 +2105,9 @@ impl App {
         });
         self.bar.on_tray_clicked(|| {
             with_app(|a| {
-                if a.is_visible(Popup::Tray) {
+                if a.just_clicked_away(Popup::Tray) {
+                    a.click_away.borrow_mut().take();
+                } else if a.is_visible(Popup::Tray) {
                     a.hide_popups();
                 } else {
                     a.open_tray();
@@ -2627,7 +2654,9 @@ impl App {
     fn wire_media(self: &Rc<Self>) {
         self.bar.on_media_clicked(|| {
             with_app(|a| {
-                if a.is_visible(Popup::Media) {
+                if a.just_clicked_away(Popup::Media) {
+                    a.click_away.borrow_mut().take();
+                } else if a.is_visible(Popup::Media) {
                     a.hide_popups();
                 } else {
                     a.open_media();
