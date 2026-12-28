@@ -4,6 +4,8 @@ export struct LaunchItem {
     name: string,
     icon: image,
     has-icon: bool,
+    // Line icon path data (24×24); drawn instead of `icon` when set.
+    line: string,
     letter: string,
     selected: bool,
 }
@@ -113,6 +115,7 @@ export component AppIcon inherits Rectangle {
     in property <string> shape: "rounded";
     // Recolors every icon (Mono / Accent styles); transparent = original colors.
     in property <color> icon-tint: transparent;
+    in property <color> line-color: #E8ECF5;
 
     width: size;
     height: size;
@@ -123,14 +126,26 @@ export component AppIcon inherits Rectangle {
         fill: #ffffff0f;
         edge: #ffffff14;
     }
-    if item.has-icon: Image {
+    if item.line != "": Path {
+        width: root.size * 0.6;
+        height: root.size * 0.6;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: item.line;
+        fill: transparent;
+        stroke: root.line-color;
+        stroke-width: root.size * 0.6 / 24 * 1.75;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    if item.line == "" && item.has-icon: Image {
         source: item.icon;
         width: root.size * 0.74;
         height: root.size * 0.74;
         image-fit: contain;
         colorize: root.icon-tint;
     }
-    if !item.has-icon: Text {
+    if item.line == "" && !item.has-icon: Text {
         text: item.letter;
         font-size: size * 0.42;
         font-weight: 700;

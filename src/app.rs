@@ -27,8 +27,8 @@ use crate::win::{
     popup, shell, tray, wallpaper, watchdog, winevents,
 };
 use crate::{
-    AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MediaPopup, MenuItem, MenuWin, Swatch,
-    TrayEntry, TrayPopup, VolumePopup,
+    AllApps, AppItem, Appearance, Bar, IconPicker, LaunchItem, Launcher, MediaPopup, MenuItem,
+    MenuWin, PickIcon, Swatch, TrayEntry, TrayPopup, VolumePopup,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -104,6 +104,7 @@ struct App {
     volume: VolumePopup,
     tray_popup: TrayPopup,
     media: MediaPopup,
+    picker: IconPicker,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
@@ -112,6 +113,11 @@ struct App {
     volume_hwnd: Cell<isize>,
     tray_hwnd: Cell<isize>,
     media_hwnd: Cell<isize>,
+    picker_hwnd: Cell<isize>,
+    /// The app (name, program) the icon picker is choosing for.
+    picker_for: RefCell<Option<(String, String)>>,
+    /// Icon style + line color last applied, to know when to redraw icons.
+    last_look: RefCell<String>,
     /// Commands for the media thread, once it's running.
     media_tx: RefCell<Option<std::sync::mpsc::Sender<media::Cmd>>>,
     /// What's playing, and when that was read (to move the progress bar along).
@@ -224,6 +230,8 @@ pub fn main() {
         TrayPopup::new().unwrap_or_else(|e| fail(&format!("Couldn't create the tray popup: {e}")));
     let media_popup = MediaPopup::new()
         .unwrap_or_else(|e| fail(&format!("Couldn't create the media panel: {e}")));
+    let picker = IconPicker::new()
+        .unwrap_or_else(|e| fail(&format!("Couldn't create the icon picker: {e}")));
 
     let app = Rc::new(App {
         bar,
@@ -234,6 +242,7 @@ pub fn main() {
         volume,
         tray_popup,
         media: media_popup,
+        picker,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
@@ -242,6 +251,9 @@ pub fn main() {
         volume_hwnd: Cell::new(0),
         tray_hwnd: Cell::new(0),
         media_hwnd: Cell::new(0),
+        picker_hwnd: Cell::new(0),
+        picker_for: RefCell::new(None),
+        last_look: RefCell::new(String::new()),
         media_tx: RefCell::new(None),
         media_now: RefCell::new(None),
         media_tick: Timer::default(),
@@ -292,6 +304,7 @@ pub fn main() {
         app.volume.window(),
         app.tray_popup.window(),
         app.media.window(),
+        app.picker.window(),
     ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
@@ -305,6 +318,7 @@ pub fn main() {
     let _ = app.volume.show();
     let _ = app.tray_popup.show();
     let _ = app.media.show();
+    let _ = app.picker.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -332,21 +346,34 @@ pub fn main() {
                     native(a.volume.window())?,
                     native(a.tray_popup.window())?,
                     native(a.media.window())?,
+                    native(a.picker.window())?,
                 ))
             });
             match handles.flatten() {
-                Some((bar, launcher, all, menu, appearance, volume, tray_popup, media_popup)) => {
+                Some((
+                    bar,
+                    launcher,
+                    all,
+                    menu,
+                    appearance,
+                    volume,
+                    tray_popup,
+                    media_popup,
+                    picker,
+                )) => {
                     started.set(true);
                     with_app(|a| {
                         a.appearance_hwnd.set(appearance);
                         a.volume_hwnd.set(volume);
                         a.tray_hwnd.set(tray_popup);
                         a.media_hwnd.set(media_popup);
+                        a.picker_hwnd.set(picker);
+                        let _ = a.picker.hide();
                         let _ = a.appearance.hide();
                         let _ = a.volume.hide();
                         let _ = a.tray_popup.hide();
                         let _ = a.media.hide();
-                        for h in [appearance, volume, tray_popup, media_popup] {
+                        for h in [appearance, volume, tray_popup, media_popup, picker] {
                             popup::prepare(h, (0x2A, 0x30, 0x42));
                         }
                         a.start(bar, launcher, all, menu);
@@ -603,8 +630,13 @@ impl App {
         self.apply_colors();
         // Icon style or color changed: recolor the icons everywhere.
         let target = self.tone_target();
-        if self.last_tone.get() != target {
+        let look = {
+            let st = self.state.borrow();
+            format!("{target:?}|{}|{}", st.cfg.icon_style, st.cfg.line_color)
+        };
+        if self.last_tone.get() != target || *self.last_look.borrow() != look {
             self.last_tone.set(target);
+            *self.last_look.borrow_mut() = look;
             self.toned.borrow_mut().clear();
             self.state.borrow_mut().signature.clear();
             self.refresh();
@@ -655,6 +687,13 @@ impl App {
         self.tray_popup.set_panel(panel);
         self.media.set_accent(accent);
         self.media.set_panel(panel);
+        self.picker.set_accent(accent);
+        self.picker.set_panel(panel);
+        let line = line_color(cfg, accent);
+        self.bar.set_line_color(line);
+        self.launcher.set_line_color(line);
+        self.all.set_line_color(line);
+        self.picker.set_line_color(line);
     }
 
     fn wire_callbacks(self: &Rc<Self>) {
@@ -753,6 +792,7 @@ impl App {
         self.wire_volume();
         self.wire_tray();
         self.wire_media();
+        self.wire_picker();
 
         // Menu
         self.menu.on_chosen(|id| {
@@ -917,7 +957,9 @@ impl App {
                     None => tint = Some(slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2])),
                 }
             }
+            let exe = pinned.as_ref().map(|p| p.path.as_str()).unwrap_or(&e.key);
             items.push(AppItem {
+                line: line_icon(&st.cfg, &e.name, exe).into(),
                 name: e.name.clone().into(),
                 has_icon: icon.is_some(),
                 icon: icon.unwrap_or_default(),
@@ -992,6 +1034,7 @@ impl App {
         const CLOSE: i32 = 2;
         const PIN: i32 = 3;
         const UNPIN: i32 = 4;
+        const ICON: i32 = 5;
         let (entry, cfg_entry) = {
             let st = self.state.borrow();
             let Some(e) = st.entries.get(i).cloned() else {
@@ -1016,6 +1059,7 @@ impl App {
             ));
         }
         items.push(separator());
+        items.push(item(ICON, "Choose icon…"));
         items.push(if entry.pinned.is_some() {
             danger(UNPIN, "Unpin from taskbar")
         } else {
@@ -1026,6 +1070,13 @@ impl App {
             with_app(|a| {
                 match id {
                     NEW => launch_entry(&entry, cfg_entry.as_ref()),
+                    ICON => {
+                        let exe = cfg_entry
+                            .as_ref()
+                            .map(|p| p.path.clone())
+                            .unwrap_or(entry.key.clone());
+                        a.open_icon_picker(&entry.name, &exe);
+                    }
                     CLOSE => entry.windows.iter().for_each(|w| apps::close(*w)),
                     PIN => {
                         let launch = {
@@ -1299,6 +1350,12 @@ impl App {
             _ => c.image.clone(),
         };
         LaunchItem {
+            line: line_icon(
+                &self.state.borrow().cfg,
+                &c.name,
+                c.exe.as_deref().unwrap_or(&c.launch),
+            )
+            .into(),
             name: c.name.clone().into(),
             has_icon: icon.is_some(),
             icon: icon.unwrap_or_default(),
@@ -1402,6 +1459,7 @@ impl App {
         const UNPIN_L: i32 = 2;
         const PIN_T: i32 = 3;
         const UNPIN_T: i32 = 4;
+        const ICON: i32 = 5;
         let (name, launch, exe) = {
             let c = self.catalog.borrow();
             let Some(app) = c.get(idx) else { return };
@@ -1429,6 +1487,8 @@ impl App {
             } else {
                 item(PIN_T, "Pin to taskbar")
             },
+            separator(),
+            item(ICON, "Choose icon…"),
         ];
         self.show_menu(items, Some(from), move |id| {
             with_app(|a| {
@@ -1463,6 +1523,10 @@ impl App {
                         if let Some(i) = taskbar_idx {
                             a.unpin_from_taskbar(i);
                         }
+                    }
+                    ICON => {
+                        a.open_icon_picker(&name, exe.as_deref().unwrap_or(&launch));
+                        return;
                     }
                     _ => {}
                 }
@@ -1782,8 +1846,9 @@ impl App {
     /// closes them all; clicking from a menu back into its launcher closes
     /// just the menu.
     fn on_deactivate(&self, lost: isize, gained: isize) {
-        // Appearance is a normal window: it stays open until you close it.
-        if lost == self.appearance_hwnd.get() {
+        // Appearance and the icon picker are normal windows: they stay open
+        // until you close them.
+        if lost == self.appearance_hwnd.get() || lost == self.picker_hwnd.get() {
             return;
         }
         let ours = [
@@ -1898,6 +1963,11 @@ impl App {
         ui.set_start_pos(start_pos_index(&cfg.start_position));
         ui.set_align_index(i32::from(cfg.icon_align == "left"));
         ui.set_launcher_pos(i32::from(cfg.launcher_position == "center"));
+        ui.set_line_color_index(match cfg.line_color.as_str() {
+            "white" => 0,
+            "accent" => 1,
+            _ => 2,
+        });
         ui.set_media_player(cfg.media_player);
         ui.set_match_wallpaper(cfg.match_wallpaper);
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
@@ -2075,6 +2145,24 @@ impl App {
                         c.accent = style::hex(slint::Color::from_rgb_u8(r, g, b));
                         c.match_wallpaper = false;
                     });
+                }
+            })
+        });
+        ui.on_pick_line_color(|i| {
+            with_app(|a| {
+                a.change(|c| c.line_color = if i == 1 { "accent" } else { "white" }.into())
+            })
+        });
+        ui.on_custom_line_color(|| {
+            with_app(|a| {
+                let (_, accent) = a.colors();
+                let current = line_color(&a.state.borrow().cfg, accent);
+                let picked = colorpick::pick(
+                    a.appearance_hwnd.get(),
+                    (current.red(), current.green(), current.blue()),
+                );
+                if let Some((r, g, b)) = picked {
+                    a.change(|c| c.line_color = style::hex(slint::Color::from_rgb_u8(r, g, b)));
                 }
             })
         });
@@ -2837,5 +2925,120 @@ fn clock_text(secs: f64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Line icons
+// ---------------------------------------------------------------------------
+
+/// The line icon to draw for an app (path data), or "" for its own icon.
+fn line_icon(cfg: &Config, name: &str, exe: &str) -> &'static str {
+    if cfg.icon_style != "line" {
+        return "";
+    }
+    let chosen = cfg.line_icons.get(&name.to_lowercase()).map(String::as_str);
+    let icon = match chosen {
+        Some("none") => None,
+        Some(icon) => Some(icon),
+        None => crate::lineicons::auto_match(name, exe),
+    };
+    icon.and_then(crate::lineicons::path).unwrap_or("")
+}
+
+fn line_color(cfg: &Config, accent: slint::Color) -> slint::Color {
+    match cfg.line_color.as_str() {
+        "white" => slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
+        "accent" => accent,
+        hex => config::color(hex, slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5)),
+    }
+}
+
+impl App {
+    /// Opens the icon picker for one app.
+    fn open_icon_picker(&self, name: &str, exe: &str) {
+        if self.picker_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        *self.picker_for.borrow_mut() = Some((name.to_string(), exe.to_string()));
+        let current = self
+            .state
+            .borrow()
+            .cfg
+            .line_icons
+            .get(&name.to_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        let p = &self.picker;
+        p.set_app_name(name.into());
+        p.set_current(current.into());
+        p.set_query("".into());
+        self.fill_picker("");
+        let s = popup::scale(self.own.get());
+        let work = popup::work_area();
+        let (w, h) = ((560.0 * s) as i32, (600.0 * s) as i32);
+        let x = work.left + (work.right - work.left - w) / 2;
+        let y = work.top + (work.bottom - work.top - h) / 2;
+        popup::place(self.picker_hwnd.get(), x, y, w, h);
+        let _ = p.show();
+        popup::place(self.picker_hwnd.get(), x, y, w, h);
+        popup::focus(self.picker_hwnd.get());
+        p.invoke_focus_search();
+    }
+
+    fn fill_picker(&self, query: &str) {
+        // With no search, start with the brand logos: they're what apps want most.
+        let icons: Vec<PickIcon> = if query.trim().is_empty() {
+            crate::lineicons::brands()
+        } else {
+            crate::lineicons::search(query, 400)
+        }
+        .into_iter()
+        .map(|i| PickIcon {
+            name: i.name.into(),
+            path: i.path.into(),
+        })
+        .collect();
+        self.picker.set_icons(ModelRc::new(VecModel::from(icons)));
+    }
+
+    /// Saves the choice for the app being picked for ("" = automatic).
+    fn set_line_icon(&self, choice: &str) {
+        let Some((name, _)) = self.picker_for.borrow().clone() else {
+            return;
+        };
+        {
+            let mut st = self.state.borrow_mut();
+            let key = name.to_lowercase();
+            if choice.is_empty() {
+                st.cfg.line_icons.remove(&key);
+            } else {
+                st.cfg.line_icons.insert(key, choice.to_string());
+            }
+            // Picking an icon means wanting to see it.
+            if choice != "none" && !choice.is_empty() {
+                st.cfg.icon_style = "line".into();
+            }
+            st.cfg.save();
+            st.signature.clear();
+        }
+        let _ = self.picker.hide();
+        self.apply_style();
+        self.refresh();
+        self.fill_appearance();
+    }
+
+    fn wire_picker(self: &Rc<Self>) {
+        let p = &self.picker;
+        p.on_query_edited(|q| with_app(|a| a.fill_picker(&q)));
+        p.on_pick(|name| with_app(|a| a.set_line_icon(&name)));
+        p.on_use_auto(|| with_app(|a| a.set_line_icon("")));
+        p.on_use_own(|| with_app(|a| a.set_line_icon("none")));
+        p.on_close_window(|| {
+            with_app(|a| {
+                let _ = a.picker.hide();
+            })
+        });
     }
 }

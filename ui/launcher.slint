@@ -13,6 +13,7 @@ export component Launcher inherits Window {
     in property <color> panel: #121726;
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
+    in property <color> line-color: #E8ECF5;
     in property <[LaunchItem]> pinned;
     in property <[LaunchItem]> results;
     in property <bool> loading;
@@ -111,6 +112,7 @@ export component Launcher inherits Window {
                                 size: 50px;
                                 shape: root.shape;
                                 icon-tint: root.icon-tint;
+                                line-color: root.line-color;
                             }
                             Text {
                                 y: 70px;
@@ -185,6 +187,7 @@ export component Launcher inherits Window {
                                 size: 36px;
                                 shape: root.shape;
                                 icon-tint: root.icon-tint;
+                                line-color: root.line-color;
                             }
                             Text {
                                 text: item.name;

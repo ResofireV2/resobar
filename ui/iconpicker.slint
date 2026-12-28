@@ -1,0 +1,143 @@
+import { SearchBox, IconButton } from "common.slint";
+
+export struct PickIcon {
+    name: string,
+    path: string,
+}
+
+// Choose a line icon for one app: search, then click an icon.
+export component IconPicker inherits Window {
+    title: "Resobar Choose Icon";
+    no-frame: true;
+    always-on-top: true;
+    width: 560px;
+    height: 600px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <color> line-color: #E8ECF5;
+    in property <string> app-name;
+    // The icon in use now ("" = automatic, "none" = the app's own icon).
+    in property <string> current;
+    in property <[PickIcon]> icons;
+    in-out property <string> query;
+
+    callback query-edited(string);
+    callback pick(string);
+    callback use-auto();
+    callback use-own();
+    callback close-window();
+
+    public function focus-search() { search.focus-input(); }
+
+    property <string> hovered;
+    property <int> columns: 8;
+    property <length> cell: (root.width - 48px) / root.columns;
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.close-window(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                Text {
+                    text: root.app-name;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: #E8ECF5;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: "M6 6L18 18M18 6L6 18";
+                    ring: transparent;
+                    clicked => { root.close-window(); }
+                }
+            }
+
+            search := SearchBox {
+                accent: root.accent;
+                placeholder: "Search icons";
+                text <=> root.query;
+                edited(t) => { root.query-edited(t); }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: Math.ceil(root.icons.length / root.columns) * root.cell;
+                for icon[i] in root.icons: Rectangle {
+                    x: Math.mod(i, root.columns) * root.cell;
+                    y: Math.floor(i / root.columns) * root.cell;
+                    width: root.cell - 6px;
+                    height: root.cell - 6px;
+                    border-radius: 12px;
+                    background: icon.name == root.current ? root.accent.with-alpha(0.18) : (ita.has-hover ? #ffffff12 : #ffffff06);
+                    border-width: icon.name == root.current ? 1px : 0px;
+                    border-color: root.accent.with-alpha(0.7);
+                    Path {
+                        width: 28px;
+                        height: 28px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: icon.path;
+                        fill: transparent;
+                        stroke: root.line-color;
+                        stroke-width: 28px / 24 * 1.75;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                    ita := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick(icon.name); }
+                        changed has-hover => {
+                            if (self.has-hover) { root.hovered = icon.name; }
+                        }
+                    }
+                }
+            }
+
+            // Footer: the hovered icon's name, and the two other choices.
+            Rectangle { height: 1px; background: #ffffff14; }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.hovered;
+                    font-size: 12.5px;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    height: 40px;
+                    width: at.preferred-width + 28px;
+                    border-radius: 11px;
+                    background: root.current == "" ? root.accent.with-alpha(0.18) : (ata.has-hover ? #ffffff14 : transparent);
+                    border-width: 1px;
+                    border-color: root.current == "" ? root.accent.with-alpha(0.7) : #ffffff1f;
+                    at := Text { text: "Automatic"; font-size: 14px; font-weight: 500; color: #E8ECF5; }
+                    ata := TouchArea { mouse-cursor: pointer; clicked => { root.use-auto(); } }
+                }
+                Rectangle {
+                    height: 40px;
+                    width: ot.preferred-width + 28px;
+                    border-radius: 11px;
+                    background: root.current == "none" ? root.accent.with-alpha(0.18) : (ota.has-hover ? #ffffff14 : transparent);
+                    border-width: 1px;
+                    border-color: root.current == "none" ? root.accent.with-alpha(0.7) : #ffffff1f;
+                    ot := Text { text: "App's own icon"; font-size: 14px; font-weight: 500; color: #E8ECF5; }
+                    ota := TouchArea { mouse-cursor: pointer; clicked => { root.use-own(); } }
+                }
+            }
+        }
+    }
+}

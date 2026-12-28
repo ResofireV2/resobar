@@ -13,8 +13,15 @@ pub struct Config {
     pub icon_size: f32,
     /// Tile shape: rounded, circle, square, hexagon or leaf.
     pub shape: String,
-    /// Icon style: color (original), mono (white) or accent.
+    /// Icon style: color (original), mono (white), accent, or line (line
+    /// icons where there's one for the app).
     pub icon_style: String,
+    /// Line icon color: white, accent, or a hex color.
+    pub line_color: String,
+    /// Line icons chosen by hand, by app name (lower case): an icon name, or
+    /// "none" to keep the app's own icon.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub line_icons: std::collections::BTreeMap<String, String>,
     /// Start button icon: spark, constellation, orbit, bloom, compass or bolt.
     pub start_icon: String,
     /// Take the bar color and accent from the desktop wallpaper.
@@ -78,6 +85,8 @@ impl Default for Config {
             icon_size: 46.0,
             shape: "rounded".into(),
             icon_style: "color".into(),
+            line_color: "white".into(),
+            line_icons: Default::default(),
             start_icon: "spark".into(),
             match_wallpaper: false,
             accent: "#F5A524".into(),

@@ -13,6 +13,7 @@ export component AllApps inherits Window {
     in property <color> panel: #121726;
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
+    in property <color> line-color: #E8ECF5;
     in property <[LaunchItem]> apps;
     in property <bool> loading;
     in-out property <string> filter;
@@ -98,6 +99,7 @@ export component AllApps inherits Window {
                         size: 64px;
                         shape: root.shape;
                                 icon-tint: root.icon-tint;
+                                line-color: root.line-color;
                     }
                     Text {
                         y: 88px;

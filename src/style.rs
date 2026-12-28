@@ -5,7 +5,7 @@ use crate::Glyph;
 use slint::Color;
 
 pub const SHAPES: [&str; 5] = ["rounded", "circle", "square", "hexagon", "leaf"];
-pub const STYLES: [&str; 3] = ["color", "mono", "accent"];
+pub const STYLES: [&str; 4] = ["color", "mono", "accent", "line"];
 
 pub const BAR_TONES: [(&str, &str); 12] = [
     ("#0E121E", "Midnight"),

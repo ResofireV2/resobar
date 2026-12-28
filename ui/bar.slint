@@ -5,6 +5,8 @@ export struct AppItem {
     name: string,
     icon: image,
     has-icon: bool,
+    // Line icon path data (24×24); drawn instead of `icon` when set.
+    line: string,
     tint: color,
     has-tint: bool,
     letter: string,
@@ -18,6 +20,7 @@ component AppTile inherits Rectangle {
     in property <string> shape;
     in property <color> accent;
     in property <color> icon-tint;
+    in property <color> line-color;
     // Sideways offset while icons are being reordered.
     in property <length> shift;
     in property <bool> dragging;
@@ -52,14 +55,26 @@ component AppTile inherits Rectangle {
             edge: root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a);
             animate y { duration: 150ms; easing: ease-out; }
 
-            if item.has-icon: Image {
+            if item.line != "": Path {
+                width: root.tile * 0.56;
+                height: root.tile * 0.56;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: item.line;
+                fill: transparent;
+                stroke: root.line-color;
+                stroke-width: root.tile * 0.56 / 24 * 1.75;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+            if item.line == "" && item.has-icon: Image {
                 source: item.icon;
                 width: root.tile * 0.7;
                 height: root.tile * 0.7;
                 image-fit: contain;
                 colorize: item.has-tint ? item.tint : root.icon-tint;
             }
-            if !item.has-icon: Text {
+            if item.line == "" && !item.has-icon: Text {
                 text: item.letter;
                 font-size: root.tile * 0.4;
                 font-weight: 700;
@@ -202,6 +217,7 @@ export component Bar inherits Window {
     in property <length> icon-size: 46px;
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
+    in property <color> line-color: #E8ECF5;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
     in property <Glyph> start-glyph;
@@ -324,6 +340,7 @@ export component Bar inherits Window {
             shape: root.shape;
             accent: root.accent;
             icon-tint: root.icon-tint;
+            line-color: root.line-color;
             dragging: i == root.drag-from;
             drag-active: root.drag-from >= 0;
             // The dragged icon follows the mouse; the ones it passes make room.

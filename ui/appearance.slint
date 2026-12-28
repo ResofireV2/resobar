@@ -20,7 +20,8 @@ export component Appearance inherits Window {
     in property <int> start-index;
     in property <[string]> shapes;
     in property <int> shape-index;
-    in property <int> style-index; // 0 Color, 1 Mono, 2 Accent
+    in property <int> style-index; // 0 Color, 1 Mono, 2 Accent, 3 Line
+    in property <int> line-color-index; // 0 white, 1 accent, 2 custom
 
     // Layout
     in property <int> start-pos; // 0 far left, 1 left of icons, 2 right of icons
@@ -41,6 +42,8 @@ export component Appearance inherits Window {
     callback pick-start(int);
     callback pick-shape(int);
     callback pick-style(int);
+    callback pick-line-color(int); // 0 white, 1 accent
+    callback custom-line-color();
     callback pick-start-pos(int);
     callback pick-align(int);
     callback pick-launcher-pos(int);
@@ -164,17 +167,36 @@ export component Appearance inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         Text { text: "Icon style"; font-size: 13px; color: #A4ADC2; }
-                        Rectangle {
-                            height: 44px;
-                            width: 300px;
-                            border-radius: 12px;
-                            background: #ffffff0a;
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 4px;
-                                Segment { horizontal-stretch: 1; label: "Color"; selected: root.style-index == 0; accent: root.accent; clicked => { root.pick-style(0); } }
-                                Segment { horizontal-stretch: 1; label: "Mono"; selected: root.style-index == 1; accent: root.accent; clicked => { root.pick-style(1); } }
-                                Segment { horizontal-stretch: 1; label: "Accent"; selected: root.style-index == 2; accent: root.accent; clicked => { root.pick-style(2); } }
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
+                            Rectangle {
+                                height: 44px;
+                                width: 340px;
+                                border-radius: 12px;
+                                background: #ffffff0a;
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    Segment { horizontal-stretch: 1; label: "Color"; selected: root.style-index == 0; accent: root.accent; clicked => { root.pick-style(0); } }
+                                    Segment { horizontal-stretch: 1; label: "Mono"; selected: root.style-index == 1; accent: root.accent; clicked => { root.pick-style(1); } }
+                                    Segment { horizontal-stretch: 1; label: "Accent"; selected: root.style-index == 2; accent: root.accent; clicked => { root.pick-style(2); } }
+                                    Segment { horizontal-stretch: 1; label: "Line"; selected: root.style-index == 3; accent: root.accent; clicked => { root.pick-style(3); } }
+                                }
+                            }
+                            // Line icon color.
+                            if root.style-index == 3: HorizontalLayout {
+                                spacing: 8px;
+                                SwatchDot { y: 8px; swatch: #E8ECF5; selected: root.line-color-index == 0; clicked => { root.pick-line-color(0); } }
+                                SwatchDot { y: 8px; swatch: root.accent; selected: root.line-color-index == 1; clicked => { root.pick-line-color(1); } }
+                                IconButton {
+                                    y: 2px;
+                                    icon: Icons.eyedropper;
+                                    tip: "Custom color";
+                                    tip-side: "right";
+                                    ring: root.line-color-index == 2 ? root.accent : #ffffff1f;
+                                    clicked => { root.custom-line-color(); }
+                                }
                             }
                         }
                     }

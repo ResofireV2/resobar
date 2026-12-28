@@ -5,6 +5,7 @@
 #[cfg(windows)]
 mod app;
 mod config;
+mod lineicons;
 mod style;
 mod tone;
 mod traydata;
