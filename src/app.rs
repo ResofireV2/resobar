@@ -23,8 +23,8 @@ use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
-    apps, audio, catalog, colorpick, hotkey, icons, keyhook, media, network, pins, popup, shell,
-    tray, wallpaper, watchdog, winevents,
+    apps, audio, catalog, colorpick, hotkey, icons, keyhook, media, mousehook, network, pins,
+    popup, shell, tray, wallpaper, watchdog, winevents,
 };
 use crate::{
     AllApps, AppItem, Appearance, Bar, LaunchItem, Launcher, MediaPopup, MenuItem, MenuWin, Swatch,
@@ -121,6 +121,9 @@ struct App {
     refresh_pending: Cell<bool>,
     /// Popups that just closed because focus went elsewhere, and when.
     click_away: RefCell<Option<(std::time::Instant, Vec<Popup>)>>,
+    /// While the tray list is open: the app whose tray menu was opened from
+    /// it. Its menu doesn't count as clicking away.
+    tray_menu_pid: Cell<u32>,
     clock: Timer,
     /// The minute the clock shows, to catch up after sleep.
     clock_minute: Cell<i64>,
@@ -244,6 +247,7 @@ pub fn main() {
         media_tick: Timer::default(),
         refresh_pending: Cell::new(false),
         click_away: RefCell::new(None),
+        tray_menu_pid: Cell::new(0),
         clock: Timer::default(),
         clock_minute: Cell::new(-1),
         shown_tray: RefCell::new(Vec::new()),
@@ -1648,6 +1652,8 @@ impl App {
         let _ = self.tray_popup.hide();
         let _ = self.media.hide();
         self.media_tick.stop();
+        self.tray_menu_pid.set(0);
+        mousehook::stop();
         self.bar.set_media_open(false);
         self.bar.set_tray_open(false);
         self.visible.borrow_mut().clear();
@@ -1664,6 +1670,44 @@ impl App {
         if on {
             v.push(p);
         }
+        if v.is_empty() {
+            mousehook::stop();
+        } else {
+            mousehook::start(|x, y| with_app(|a| a.on_click_anywhere(x, y)));
+        }
+    }
+
+    fn hwnd_of(&self, p: Popup) -> isize {
+        match p {
+            Popup::Launcher => self.launcher_hwnd.get(),
+            Popup::AllApps => self.all_hwnd.get(),
+            Popup::Menu => self.menu_hwnd.get(),
+            Popup::Volume => self.volume_hwnd.get(),
+            Popup::Tray => self.tray_hwnd.get(),
+            Popup::Media => self.media_hwnd.get(),
+        }
+    }
+
+    /// A mouse button went down somewhere while a popup was open. Outside all
+    /// of them closes them, whether or not they had focus.
+    fn on_click_anywhere(&self, x: i32, y: i32) {
+        let open = self.visible.borrow().clone();
+        if open.is_empty() {
+            return;
+        }
+        if open.iter().any(|p| popup::contains(self.hwnd_of(*p), x, y)) {
+            return;
+        }
+        // The menu of a tray app opened from our list: keep the list open.
+        let tray_pid = self.tray_menu_pid.get();
+        if tray_pid != 0 {
+            let (pid, menu_like) = popup::under(x, y);
+            if pid == tray_pid && menu_like {
+                return;
+            }
+        }
+        *self.click_away.borrow_mut() = Some((std::time::Instant::now(), open));
+        self.hide_popups();
     }
 
     /// One of our popups lost focus. Clicking anywhere outside our popups
@@ -1706,6 +1750,10 @@ impl App {
                         a.tray_hwnd.get(),
                         a.media_hwnd.get(),
                     ];
+                    let tray_pid = a.tray_menu_pid.get();
+                    if tray_pid != 0 && popup::foreground_pid() == tray_pid {
+                        return;
+                    }
                     if !ours.contains(&fg) {
                         let open = a.visible.borrow().clone();
                         if !open.is_empty() {
@@ -2117,10 +2165,19 @@ impl App {
         let click = |i: i32, kind: fn() -> tray::Click| {
             with_app(|a| {
                 let idx = a.shown_tray.borrow().get(i as usize).copied();
-                // Close our list first so the app's own window or menu comes to the front.
+                // Opening an app: close our list so its window comes to the front.
                 a.hide_popups();
                 if let Some(idx) = idx {
                     tray::click(idx, kind());
+                }
+            })
+        };
+        let menu = |i: i32| {
+            with_app(|a| {
+                // The app's menu: keep our list open behind it.
+                if let Some(idx) = a.shown_tray.borrow().get(i as usize).copied() {
+                    a.tray_menu_pid.set(tray::owner_pid(idx).unwrap_or(0));
+                    tray::click(idx, tray::Click::Right);
                 }
             })
         };
@@ -2128,8 +2185,7 @@ impl App {
             .on_left(move |i| click(i, || tray::Click::Left));
         self.tray_popup
             .on_double(move |i| click(i, || tray::Click::Double));
-        self.tray_popup
-            .on_right(move |i| click(i, || tray::Click::Right));
+        self.tray_popup.on_right(menu);
         self.tray_popup.on_dismiss(|| with_app(|a| a.hide_popups()));
     }
 

@@ -195,3 +195,51 @@ fn focus_now(h: isize) {
 pub fn refocus(h: isize) {
     focus_now(h);
 }
+
+/// True if (x, y) is inside window `h` and it's showing.
+pub fn contains(h: isize, x: i32, y: i32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        IsWindowVisible(w).as_bool()
+            && GetWindowRect(w, &mut r).is_ok()
+            && x >= r.left
+            && x < r.right
+            && y >= r.top
+            && y < r.bottom
+    }
+}
+
+/// Process of the window under (x, y), and whether that window is a menu or
+/// other pop-up (rather than an app's main window).
+pub fn under(x: i32, y: i32) -> (u32, bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, WindowFromPoint,
+        GA_ROOT, GWL_STYLE, WS_POPUP,
+    };
+    unsafe {
+        let w = WindowFromPoint(POINT { x, y });
+        if w.0.is_null() {
+            return (0, false);
+        }
+        let root = GetAncestor(w, GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, Some(&mut pid));
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(root, &mut class) as usize;
+        let is_menu = String::from_utf16_lossy(&class[..n]) == "#32768";
+        let popup = GetWindowLongW(root, GWL_STYLE) as u32 & WS_POPUP.0 != 0;
+        (pid, is_menu || popup)
+    }
+}
+
+/// Process of the foreground window.
+pub fn foreground_pid() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    pid
+}

@@ -6,6 +6,7 @@ pub mod hotkey;
 pub mod icons;
 pub mod keyhook;
 pub mod media;
+pub mod mousehook;
 pub mod network;
 pub mod pins;
 pub mod popup;

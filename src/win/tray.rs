@@ -437,3 +437,13 @@ pub fn broadcast_taskbar_created() {
         let _ = SendNotifyMessageW(HWND_BROADCAST, taskbar_created(), WPARAM(0), LPARAM(0));
     }
 }
+
+/// The process that owns an icon (its menus and windows belong to it too).
+pub fn owner_pid(index: usize) -> Option<u32> {
+    let owner = ICONS.with(|icons| icons.borrow().get(index).map(|i| i.owner))?;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd(owner as isize), Some(&mut pid));
+    }
+    (pid != 0).then_some(pid)
+}
