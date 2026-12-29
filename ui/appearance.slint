@@ -33,6 +33,8 @@ export component Appearance inherits Window {
     in property <bool> match-wallpaper;
     in property <[Swatch]> bar-swatches;
     in property <[Swatch]> accent-swatches;
+    in property <[Swatch]> attention-swatches;
+    in property <string> attention-name;
     in property <string> bar-name;
     in property <string> accent-name;
 
@@ -51,6 +53,8 @@ export component Appearance inherits Window {
     callback toggle-match();
     callback pick-bar(int);
     callback pick-accent(int);
+    callback pick-attention(int);
+    callback custom-attention();
     callback custom-bar();
     callback custom-accent();
     callback open-config();
@@ -376,6 +380,27 @@ export component Appearance inherits Window {
                                 swatch: s.color;
                                 selected: s.selected;
                                 clicked => { root.pick-accent(i); }
+                            }
+                        }
+                    }
+
+                    // Apps asking for attention.
+                    VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Attention"; font-size: 13px; color: #A4ADC2; vertical-alignment: center; }
+                            Text { text: root.attention-name; font-size: 13px; color: #E8ECF5; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            IconButton { icon: Icons.eyedropper; tip: "Custom color"; tip-side: "right"; clicked => { root.custom-attention(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for s[i] in root.attention-swatches: SwatchDot {
+                                swatch: s.color;
+                                selected: s.selected;
+                                clicked => { root.pick-attention(i); }
                             }
                         }
                     }

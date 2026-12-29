@@ -36,6 +36,8 @@ pub struct Config {
     pub icon_align: String,
     /// Where the launcher opens: above-start or center (middle of the screen).
     pub launcher_position: String,
+    /// Highlight for apps asking for attention (hex color).
+    pub attention: String,
     /// Show what's playing (media pill and now-playing panel) by the tray.
     pub media_player: bool,
     /// How windows are drawn: software (CPU, lighter) or gpu.
@@ -94,6 +96,7 @@ impl Default for Config {
             start_position: "far-left".into(),
             icon_align: "center".into(),
             launcher_position: "above-start".into(),
+            attention: "#FF8A4C".into(),
             media_player: false,
             renderer: "software".into(),
             clock_24h: false,

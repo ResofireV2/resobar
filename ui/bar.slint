@@ -23,6 +23,7 @@ component AppTile inherits Rectangle {
     in property <color> accent;
     in property <color> icon-tint;
     in property <color> line-color;
+    in property <color> attention-color;
     // Sideways offset while icons are being reordered.
     in property <length> shift;
     in property <bool> dragging;
@@ -57,8 +58,8 @@ component AppTile inherits Rectangle {
             y: root.dragging ? 0px : (ta.has-hover ? 2px : 6px);
             shape: root.shape;
             size: root.tile;
-            fill: item.attention ? #FF8A3D5e : (item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d));
-            edge: item.attention ? #FF8A3D : (root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a));
+            fill: item.attention ? root.attention-color.with-alpha(0.37) : (item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d));
+            edge: item.attention ? root.attention-color : (root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a));
             animate y { duration: 150ms; easing: ease-out; }
 
             if item.line != "": Path {
@@ -95,7 +96,7 @@ component AppTile inherits Rectangle {
             width: item.attention || item.focused ? 22px : (item.running ? 8px : 0px);
             x: (root.tile - self.width) / 2;
             border-radius: 1.5px;
-            background: item.attention ? #FF8A3D : (item.focused ? root.accent : #E8ECF5b0);
+            background: item.attention ? root.attention-color : (item.focused ? root.accent : #E8ECF5b0);
             opacity: root.dragging ? 0 : 1;
             animate width { duration: 180ms; easing: ease-out; }
         }
@@ -226,6 +227,8 @@ export component Bar inherits Window {
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
     in property <color> line-color: #E8ECF5;
+    // Apps asking for attention.
+    in property <color> attention-color: #FF8A4C;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
     in property <Glyph> start-glyph;
@@ -352,6 +355,7 @@ export component Bar inherits Window {
             accent: root.accent;
             icon-tint: root.icon-tint;
             line-color: root.line-color;
+            attention-color: root.attention-color;
             dragging: i == root.drag-from;
             drag-active: root.drag-from >= 0;
             // The dragged icon follows the mouse; the ones it passes make room.

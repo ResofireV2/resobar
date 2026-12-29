@@ -712,6 +712,10 @@ impl App {
         self.winlist.set_panel(panel);
         let line = line_color(cfg, accent);
         self.bar.set_line_color(line);
+        self.bar.set_attention_color(config::color(
+            &cfg.attention,
+            slint::Color::from_rgb_u8(0xFF, 0x8A, 0x4C),
+        ));
         self.launcher.set_line_color(line);
         self.all.set_line_color(line);
         self.picker.set_line_color(line);
@@ -2029,6 +2033,11 @@ impl App {
             &style::ACCENTS,
             &cfg.accent,
         ))));
+        ui.set_attention_swatches(ModelRc::new(VecModel::from(swatches(
+            &style::ACCENTS,
+            &cfg.attention,
+        ))));
+        ui.set_attention_name(style::color_name(&style::ACCENTS, &cfg.attention).into());
         if cfg.match_wallpaper {
             ui.set_bar_name("From wallpaper".into());
             ui.set_accent_name("From wallpaper".into());
@@ -2146,6 +2155,28 @@ impl App {
                         c.bar_color = (*h).into();
                         c.match_wallpaper = false;
                     });
+                }
+            })
+        });
+        ui.on_pick_attention(|i| {
+            with_app(|a| {
+                if let Some((h, _)) = style::ACCENTS.get(i as usize) {
+                    a.change(|c| c.attention = (*h).into());
+                }
+            })
+        });
+        ui.on_custom_attention(|| {
+            with_app(|a| {
+                let current = config::color(
+                    &a.state.borrow().cfg.attention,
+                    slint::Color::from_rgb_u8(0xFF, 0x8A, 0x4C),
+                );
+                let picked = colorpick::pick(
+                    a.appearance_hwnd.get(),
+                    (current.red(), current.green(), current.blue()),
+                );
+                if let Some((r, g, b)) = picked {
+                    a.change(|c| c.attention = style::hex(slint::Color::from_rgb_u8(r, g, b)));
                 }
             })
         });
