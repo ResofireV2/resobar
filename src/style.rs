@@ -291,3 +291,74 @@ pub fn colors_from_pixels(rgb: &[u8]) -> (Color, Color) {
     };
     (bar, accent)
 }
+
+/// The main color of an app icon (straight RGBA pixels), bright enough to
+/// read as a line on a dark bar. None if the icon is basically black, white
+/// or gray.
+pub fn icon_color(rgba: &[u8]) -> Option<Color> {
+    const BINS: usize = 24;
+    let mut weight = [0f32; BINS];
+    let mut sum = [[0f32; 3]; BINS];
+    let mut seen = 0f32;
+    for p in rgba.chunks_exact(4).filter(|p| p[3] > 128) {
+        let (r, g, b) = (
+            p[0] as f32 / 255.0,
+            p[1] as f32 / 255.0,
+            p[2] as f32 / 255.0,
+        );
+        let (h, s, v) = to_hsv(r, g, b);
+        seen += 1.0;
+        if s > 0.25 && v > 0.25 {
+            let bin = ((h / 360.0 * BINS as f32) as usize).min(BINS - 1);
+            let w = s * v;
+            weight[bin] += w;
+            sum[bin][0] += r * w;
+            sum[bin][1] += g * w;
+            sum[bin][2] += b * w;
+        }
+    }
+    let best = (0..BINS).max_by(|a, b| weight[*a].total_cmp(&weight[*b]))?;
+    // A few colored pixels in a mostly gray icon don't count.
+    if seen == 0.0 || weight[best] / seen < 0.02 {
+        return None;
+    }
+    let w = weight[best];
+    let (h, s, v) = to_hsv(sum[best][0] / w, sum[best][1] / w, sum[best][2] / w);
+    // Lighter and a little softer than the icon itself, so a thin line of it
+    // reads well on a dark bar.
+    Some(from_hsv(h, s.clamp(0.4, 0.72), v.max(0.95)))
+}
+
+#[cfg(test)]
+mod icon_color_tests {
+    use super::*;
+
+    #[test]
+    fn picks_main_color_or_none() {
+        // Mostly red icon with a white mark.
+        let mut px = Vec::new();
+        for i in 0..100 {
+            px.extend_from_slice(if i < 80 {
+                &[220, 30, 40, 255]
+            } else {
+                &[255, 255, 255, 255]
+            });
+        }
+        let c = icon_color(&px).unwrap();
+        assert!(c.red() > 200 && c.green() < 120);
+        // Black and white icon: no color.
+        let bw: Vec<u8> = (0..100)
+            .flat_map(|i| {
+                if i % 2 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                }
+            })
+            .collect();
+        assert!(icon_color(&bw).is_none());
+        // Transparent pixels are ignored.
+        let clear: Vec<u8> = (0..100).flat_map(|_| [220, 30, 40, 0]).collect();
+        assert!(icon_color(&clear).is_none());
+    }
+}

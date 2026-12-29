@@ -9,6 +9,9 @@ export struct AppItem {
     line: string,
     // The app is asking for attention (flashing in Windows' taskbar).
     attention: bool,
+    // Its own line icon color (app color or one you picked).
+    line-tint: color,
+    has-line-tint: bool,
     tint: color,
     has-tint: bool,
     letter: string,
@@ -69,7 +72,7 @@ component AppTile inherits Rectangle {
                 viewbox-height: 24;
                 commands: item.line;
                 fill: transparent;
-                stroke: root.line-color;
+                stroke: item.has-line-tint ? item.line-tint : root.line-color;
                 stroke-width: root.tile * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
                 stroke-line-cap: round;
                 stroke-line-join: round;

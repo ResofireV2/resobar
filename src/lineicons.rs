@@ -223,8 +223,14 @@ mod tests {
         assert_eq!(auto_match("File Explorer", ""), Some("folder"));
         assert_eq!(auto_match("Vivaldi", ""), Some("brand-vivaldi"));
         assert_eq!(auto_match("Envelop", ""), Some("seedling"));
-        assert_eq!(auto_match("Thunderbird", r"c:\x\thunderbird.exe"), Some("resobar-thunderbird"));
-        assert_eq!(auto_match("Affinity Photo 2", ""), Some("resobar-affinity-photo"));
+        assert_eq!(
+            auto_match("Thunderbird", r"c:\x\thunderbird.exe"),
+            Some("resobar-thunderbird")
+        );
+        assert_eq!(
+            auto_match("Affinity Photo 2", ""),
+            Some("resobar-affinity-photo")
+        );
         assert_eq!(auto_match("GOG GALAXY", ""), Some("resobar-gog"));
         assert_eq!(auto_match("HEY", ""), Some("hand-stop"));
         assert_eq!(auto_match("Photos", ""), Some("photo"));

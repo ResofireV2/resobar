@@ -21,7 +21,7 @@ export component Appearance inherits Window {
     in property <[string]> shapes;
     in property <int> shape-index;
     in property <int> style-index; // 0 Color, 1 Mono, 2 Accent, 3 Line
-    in property <int> line-color-index; // 0 white, 1 accent, 2 custom
+    in property <int> line-color-index; // 0 white, 1 accent, 2 custom, 3 app colors
 
     // Layout
     in property <int> start-pos; // 0 far left, 1 left of icons, 2 right of icons
@@ -44,7 +44,7 @@ export component Appearance inherits Window {
     callback pick-start(int);
     callback pick-shape(int);
     callback pick-style(int);
-    callback pick-line-color(int); // 0 white, 1 accent
+    callback pick-line-color(int); // 0 white, 1 accent, 3 app colors
     callback custom-line-color();
     callback pick-start-pos(int);
     callback pick-align(int);
@@ -203,6 +203,17 @@ export component Appearance inherits Window {
                             // Line icon color.
                             if root.style-index == 3: HorizontalLayout {
                                 spacing: 8px;
+                                // Each app's own color.
+                                Rectangle {
+                                    y: 8px;
+                                    width: 28px;
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: @linear-gradient(135deg, #FF5C5C 0%, #F5A524 35%, #72DE90 65%, #5D86FF 100%);
+                                    border-width: 2px;
+                                    border-color: root.line-color-index == 3 ? #ffffff : #ffffff38;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.pick-line-color(3); } }
+                                }
                                 SwatchDot { y: 8px; swatch: #E8ECF5; selected: root.line-color-index == 0; clicked => { root.pick-line-color(0); } }
                                 SwatchDot { y: 8px; swatch: root.accent; selected: root.line-color-index == 1; clicked => { root.pick-line-color(1); } }
                                 IconButton {

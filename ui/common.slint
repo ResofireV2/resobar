@@ -6,6 +6,9 @@ export struct LaunchItem {
     has-icon: bool,
     // Line icon path data (24×24); drawn instead of `icon` when set.
     line: string,
+    // Its own line icon color (app color or one you picked).
+    line-tint: color,
+    has-line-tint: bool,
     letter: string,
     selected: bool,
 }
@@ -137,7 +140,7 @@ export component AppIcon inherits Rectangle {
         viewbox-height: 24;
         commands: item.line;
         fill: transparent;
-        stroke: root.line-color;
+        stroke: item.has-line-tint ? item.line-tint : root.line-color;
         stroke-width: root.size * (root.bare ? 0.78 : 0.6) / 24 * 1.75;
         stroke-line-cap: round;
         stroke-line-join: round;

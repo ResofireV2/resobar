@@ -16,8 +16,11 @@ pub struct Config {
     /// Icon style: color (original), mono (white), accent, or line (line
     /// icons where there's one for the app).
     pub icon_style: String,
-    /// Line icon color: white, accent, or a hex color.
+    /// Line icon color: app (each app's own color), white, accent, or a hex color.
     pub line_color: String,
+    /// Line icon colors chosen by hand, by app name (lower case): hex colors.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub line_tints: std::collections::BTreeMap<String, String>,
     /// Line icons chosen by hand, by app name (lower case): an icon name, or
     /// "none" to keep the app's own icon.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -87,7 +90,8 @@ impl Default for Config {
             icon_size: 46.0,
             shape: "rounded".into(),
             icon_style: "color".into(),
-            line_color: "white".into(),
+            line_color: "app".into(),
+            line_tints: Default::default(),
             line_icons: Default::default(),
             start_icon: "spark".into(),
             match_wallpaper: false,

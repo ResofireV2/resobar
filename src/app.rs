@@ -121,6 +121,8 @@ struct App {
     winlist_for: RefCell<(String, Vec<isize>)>,
     /// Windows asking for attention (flashing).
     attention: RefCell<std::collections::HashSet<isize>>,
+    /// Main color of each app's own icon, by app name (lower case).
+    app_colors: RefCell<HashMap<String, Option<slint::Color>>>,
     /// The app (name, program) the icon picker is choosing for.
     picker_for: RefCell<Option<(String, String)>>,
     /// Icon style + line color last applied, to know when to redraw icons.
@@ -265,6 +267,7 @@ pub fn main() {
         winlist_hwnd: Cell::new(0),
         winlist_for: RefCell::new((String::new(), Vec::new())),
         attention: RefCell::new(Default::default()),
+        app_colors: RefCell::new(HashMap::new()),
         picker_for: RefCell::new(None),
         last_look: RefCell::new(String::new()),
         media_tx: RefCell::new(None),
@@ -995,8 +998,12 @@ impl App {
                 let att = self.attention.borrow();
                 e.windows.iter().any(|w| att.contains(w))
             };
+            let own_icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
+            let line_tint = self.line_tint(&st.cfg, &e.name, own_icon.as_ref());
             items.push(AppItem {
                 attention,
+                has_line_tint: line_tint.is_some(),
+                line_tint: line_tint.unwrap_or_default(),
                 line: line_icon(&st.cfg, &e.name, exe).into(),
                 name: e.name.clone().into(),
                 has_icon: icon.is_some(),
@@ -1069,6 +1076,8 @@ impl App {
         const PIN: i32 = 3;
         const UNPIN: i32 = 4;
         const ICON: i32 = 5;
+        const COLOR: i32 = 6;
+        const RESET_COLOR: i32 = 7;
         let (entry, cfg_entry) = {
             let st = self.state.borrow();
             let Some(e) = st.entries.get(i).cloned() else {
@@ -1094,6 +1103,12 @@ impl App {
         }
         items.push(separator());
         items.push(item(ICON, "Choose icon…"));
+        if self.state.borrow().cfg.icon_style == "line" {
+            items.push(item(COLOR, "Icon color…"));
+            if self.has_line_tint(&entry.name) {
+                items.push(item(RESET_COLOR, "Reset icon color"));
+            }
+        }
         items.push(if entry.pinned.is_some() {
             danger(UNPIN, "Unpin from taskbar")
         } else {
@@ -1110,6 +1125,15 @@ impl App {
                             .map(|p| p.path.clone())
                             .unwrap_or(entry.key.clone());
                         a.open_icon_picker(&entry.name, &exe);
+                    }
+                    COLOR => {
+                        let icon = slint::Model::row_data(&a.bar.get_apps(), i).map(|it| it.icon);
+                        a.pick_line_tint(&entry.name, icon);
+                        return;
+                    }
+                    RESET_COLOR => {
+                        a.set_line_tint(&entry.name, None);
+                        return;
                     }
                     CLOSE => entry.windows.iter().for_each(|w| apps::close(*w)),
                     PIN => {
@@ -1178,6 +1202,7 @@ impl App {
                         st.signature.clear();
                     }
                     a.toned.borrow_mut().clear();
+                    a.app_colors.borrow_mut().clear();
                     a.last_tone.set(None);
                     a.apply_style();
                     a.tick_clock();
@@ -1390,7 +1415,10 @@ impl App {
             (Some(rgb), Some(img)) => self.toned_icon(&c.launch, img, rgb).or(c.image.clone()),
             _ => c.image.clone(),
         };
+        let line_tint = self.line_tint(&self.state.borrow().cfg, &c.name, c.image.as_ref());
         LaunchItem {
+            has_line_tint: line_tint.is_some(),
+            line_tint: line_tint.unwrap_or_default(),
             line: line_icon(
                 &self.state.borrow().cfg,
                 &c.name,
@@ -1501,6 +1529,8 @@ impl App {
         const PIN_T: i32 = 3;
         const UNPIN_T: i32 = 4;
         const ICON: i32 = 5;
+        const COLOR: i32 = 6;
+        const RESET_COLOR: i32 = 7;
         let (name, launch, exe) = {
             let c = self.catalog.borrow();
             let Some(app) = c.get(idx) else { return };
@@ -1515,7 +1545,7 @@ impl App {
                 catalog_index_for(&catalog, &p.name, p.launch.as_deref(), &p.path) == Some(idx)
             })
         };
-        let items = vec![
+        let mut items = vec![
             header(&name),
             separator(),
             if in_launcher {
@@ -1531,6 +1561,12 @@ impl App {
             separator(),
             item(ICON, "Choose icon…"),
         ];
+        if self.state.borrow().cfg.icon_style == "line" {
+            items.push(item(COLOR, "Icon color…"));
+            if self.has_line_tint(&name) {
+                items.push(item(RESET_COLOR, "Reset icon color"));
+            }
+        }
         self.show_menu(items, Some(from), move |id| {
             with_app(|a| {
                 match id {
@@ -1567,6 +1603,15 @@ impl App {
                     }
                     ICON => {
                         a.open_icon_picker(&name, exe.as_deref().unwrap_or(&launch));
+                        return;
+                    }
+                    COLOR => {
+                        let icon = a.catalog.borrow().get(idx).and_then(|c| c.image.clone());
+                        a.pick_line_tint(&name, icon);
+                        return;
+                    }
+                    RESET_COLOR => {
+                        a.set_line_tint(&name, None);
                         return;
                     }
                     _ => {}
@@ -2011,6 +2056,7 @@ impl App {
         ui.set_line_color_index(match cfg.line_color.as_str() {
             "white" => 0,
             "accent" => 1,
+            "app" => 3,
             _ => 2,
         });
         ui.set_media_player(cfg.media_player);
@@ -2105,7 +2151,13 @@ impl App {
         ui.on_pick_style(|i| {
             with_app(|a| {
                 let id = style::STYLES.get(i as usize).copied().unwrap_or("color");
-                a.change(|c| c.icon_style = id.into());
+                a.change(|c| {
+                    // Switching to Line starts with each app's own color.
+                    if id == "line" && c.icon_style != "line" {
+                        c.line_color = "app".into();
+                    }
+                    c.icon_style = id.into();
+                });
             })
         });
         ui.on_pick_start_pos(|i| {
@@ -2222,7 +2274,14 @@ impl App {
         });
         ui.on_pick_line_color(|i| {
             with_app(|a| {
-                a.change(|c| c.line_color = if i == 1 { "accent" } else { "white" }.into())
+                a.change(|c| {
+                    c.line_color = match i {
+                        1 => "accent",
+                        3 => "app",
+                        _ => "white",
+                    }
+                    .into()
+                })
             })
         });
         ui.on_custom_line_color(|| {
@@ -3020,7 +3079,8 @@ fn line_icon(cfg: &Config, name: &str, exe: &str) -> &'static str {
 
 fn line_color(cfg: &Config, accent: slint::Color) -> slint::Color {
     match cfg.line_color.as_str() {
-        "white" => slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
+        // "app": each icon gets its own color; this is for icons without one.
+        "white" | "app" => slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
         "accent" => accent,
         hex => config::color(hex, slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5)),
     }
@@ -3246,5 +3306,86 @@ impl App {
             self.state.borrow_mut().signature.clear();
             self.refresh_soon();
         }
+    }
+}
+
+impl App {
+    /// A line icon's own color: one picked for the app, or (with "App
+    /// colors") the main color of its real icon. None = the shared line color.
+    fn line_tint(&self, cfg: &Config, name: &str, icon: Option<&Image>) -> Option<slint::Color> {
+        if cfg.icon_style != "line" {
+            return None;
+        }
+        let key = name.to_lowercase();
+        if let Some(hex) = cfg.line_tints.get(&key) {
+            return Some(config::color(
+                hex,
+                slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
+            ));
+        }
+        if cfg.line_color != "app" {
+            return None;
+        }
+        if let Some(c) = self.app_colors.borrow().get(&key) {
+            return *c;
+        }
+        let c = icon
+            .and_then(|i| i.to_rgba8())
+            .and_then(|px| style::icon_color(px.as_bytes()));
+        // Only remember real answers: an icon may still be loading.
+        if icon.is_some() {
+            self.app_colors.borrow_mut().insert(key, c);
+        }
+        c
+    }
+
+    /// Opens the color dialog for one app's line icon.
+    fn pick_line_tint(&self, name: &str, icon: Option<Image>) {
+        let current = {
+            let (_, accent) = self.colors();
+            let st = self.state.borrow();
+            self.line_tint(&st.cfg, name, icon.as_ref())
+                .unwrap_or_else(|| line_color(&st.cfg, accent))
+        };
+        let picked = colorpick::pick(
+            self.own.get(),
+            (current.red(), current.green(), current.blue()),
+        );
+        if let Some((r, g, b)) = picked {
+            self.set_line_tint(name, Some(style::hex(slint::Color::from_rgb_u8(r, g, b))));
+        }
+    }
+
+    fn set_line_tint(&self, name: &str, hex: Option<String>) {
+        {
+            let mut st = self.state.borrow_mut();
+            let key = name.to_lowercase();
+            match hex {
+                Some(h) => {
+                    st.cfg.line_tints.insert(key, h);
+                }
+                None => {
+                    st.cfg.line_tints.remove(&key);
+                }
+            }
+            st.cfg.save();
+            st.signature.clear();
+        }
+        self.refresh();
+        if self.is_visible(Popup::Launcher) {
+            self.fill_launcher();
+        }
+        if self.is_visible(Popup::AllApps) {
+            let f = self.all.get_filter();
+            self.fill_all_apps(&f);
+        }
+    }
+
+    fn has_line_tint(&self, name: &str) -> bool {
+        self.state
+            .borrow()
+            .cfg
+            .line_tints
+            .contains_key(&name.to_lowercase())
     }
 }
