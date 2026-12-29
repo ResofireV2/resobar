@@ -1,28 +1,36 @@
 export struct WinEntry {
     title: string,
     focused: bool,
+    // Minimized: Windows has no picture of it, so the app's icon stands in.
+    minimized: bool,
 }
 
-// The windows of one app, shown above its icon when it has more than one.
+// Previews of one app's windows, shown above its icon.
+// Positions are fixed so live thumbnails can be laid exactly over each box:
+// cards are 236 wide, 10 apart, 10 in from the edge; each thumbnail box is
+// 220 × 138 at (card + 8, 52). Keep `thumb-box` in app.rs in step.
 export component WindowList inherits Window {
     title: "Resobar Windows";
     no-frame: true;
     always-on-top: true;
-    width: 340px;
     default-font-family: "Segoe UI Variable Text";
 
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
     in property <string> app-name;
+    in property <image> app-icon;
+    in property <bool> app-has-icon;
     in property <[WinEntry]> windows;
 
     callback activate(int);
     callback close-one(int);
     callback dismiss();
 
-    // Header 30, row 42 each, padding 8 top and bottom.
-    out property <length> wanted-height: 16px + 30px + root.windows.length * 42px;
+    out property <length> wanted-width: 20px + root.windows.length * 246px - 10px;
+    out property <length> wanted-height: 208px;
 
+    width: root.wanted-width;
+    height: root.wanted-height;
     background: panel;
 
     FocusScope {
@@ -31,72 +39,84 @@ export component WindowList inherits Window {
             return reject;
         }
 
-        VerticalLayout {
-            padding: 8px;
-            alignment: start;
+        for w[i] in root.windows: card := Rectangle {
+            x: 10px + i * 246px;
+            y: 10px;
+            width: 236px;
+            height: 188px;
+            border-radius: 12px;
+            background: w.focused ? #ffffff12 : transparent;
 
-            HorizontalLayout {
-                height: 30px;
-                padding-left: 12px;
-                Text {
-                    text: root.app-name;
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: #A4ADC2;
-                    vertical-alignment: center;
-                    overflow: elide;
+            // Header: app icon, title, close.
+            if root.app-has-icon: Image {
+                x: 8px;
+                y: 13px;
+                width: 16px;
+                height: 16px;
+                source: root.app-icon;
+                image-fit: contain;
+            }
+            Text {
+                x: root.app-has-icon ? 32px : 10px;
+                y: 8px;
+                width: parent.width - self.x - 40px;
+                height: 26px;
+                text: w.title;
+                font-size: 13px;
+                color: #E8ECF5;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            close := Rectangle {
+                x: parent.width - 34px;
+                y: 8px;
+                width: 26px;
+                height: 26px;
+                border-radius: 7px;
+                background: cta.has-hover ? #FF8A7333 : transparent;
+                Path {
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M6 6L18 18M18 6L6 18";
+                    fill: transparent;
+                    stroke: cta.has-hover ? #FF9B8A : #C9D1E3;
+                    stroke-width: 2.4px;
+                    stroke-line-cap: round;
+                }
+                cta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close-one(i); }
                 }
             }
 
-            for w[i] in root.windows: Rectangle {
-                height: 42px;
-                border-radius: 9px;
-                background: ta.has-hover ? #ffffff14 : (w.focused ? #ffffff0a : transparent);
-
-                // Which window is active.
-                Rectangle {
-                    x: 4px;
-                    width: 3px;
-                    height: 18px;
-                    border-radius: 1.5px;
-                    background: w.focused ? root.accent : transparent;
+            // Thumbnail box. Windows draws the live picture on top of it.
+            Rectangle {
+                x: 8px;
+                y: 42px;
+                width: 220px;
+                height: 138px;
+                border-radius: 8px;
+                background: #0B0F19;
+                border-width: w.focused ? 1px : 0px;
+                border-color: root.accent.with-alpha(0.67);
+                if w.minimized && root.app-has-icon: Image {
+                    width: 48px;
+                    height: 48px;
+                    source: root.app-icon;
+                    image-fit: contain;
+                    opacity: 0.85;
                 }
-                Text {
-                    x: 14px;
-                    width: parent.width - 14px - 40px;
-                    text: w.title;
-                    font-size: 14px;
-                    color: #E8ECF5;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                ta := TouchArea {
+                tta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.activate(i); }
                 }
-                // Close button, shown on hover.
+                // Hover ring around the box.
                 Rectangle {
-                    x: parent.width - 38px;
-                    width: 32px;
-                    height: 32px;
                     border-radius: 8px;
-                    opacity: ta.has-hover || cta.has-hover ? 1 : 0;
-                    background: cta.has-hover ? #FF8A7333 : transparent;
-                    Path {
-                        width: 12px;
-                        height: 12px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        commands: "M6 6L18 18M18 6L6 18";
-                        fill: transparent;
-                        stroke: cta.has-hover ? #FF9B8A : #C9D1E3;
-                        stroke-width: 2px;
-                        stroke-line-cap: round;
-                    }
-                    cta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.close-one(i); }
-                    }
+                    border-width: tta.has-hover ? 2px : 0px;
+                    border-color: #ffffff59;
                 }
             }
         }

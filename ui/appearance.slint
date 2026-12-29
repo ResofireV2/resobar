@@ -28,6 +28,7 @@ export component Appearance inherits Window {
     in property <int> align-index; // 0 centered, 1 left
     in property <int> launcher-pos; // 0 above Start, 1 center of screen
     in property <bool> media-player;
+    in property <bool> window-previews;
 
     // Colors
     in property <bool> match-wallpaper;
@@ -50,6 +51,7 @@ export component Appearance inherits Window {
     callback pick-align(int);
     callback pick-launcher-pos(int);
     callback toggle-media();
+    callback toggle-previews();
     callback toggle-match();
     callback pick-bar(int);
     callback pick-accent(int);
@@ -231,7 +233,7 @@ export component Appearance inherits Window {
 
                 // ---- Layout tab
                 if root.tab == 2: VerticalLayout {
-                    spacing: 22px;
+                    spacing: 14px;
                     alignment: start;
 
                     VerticalLayout {
@@ -281,6 +283,37 @@ export component Appearance inherits Window {
                                 Segment { horizontal-stretch: 1; label: "Center of screen"; selected: root.launcher-pos == 1; accent: root.accent; clicked => { root.pick-launcher-pos(1); } }
                             }
                         }
+                    }
+
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: root.window-previews ? root.accent.with-alpha(0.55) : #ffffff1a;
+                        background: root.window-previews ? root.accent.with-alpha(0.08) : #ffffff06;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            Text { text: "Window previews on hover"; font-size: 14px; font-weight: 600; color: #E8ECF5; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 44px;
+                                height: 24px;
+                                border-radius: 12px;
+                                background: root.window-previews ? root.accent : #ffffff2e;
+                                Rectangle {
+                                    x: root.window-previews ? parent.width - self.width - 3px : 3px;
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 9px;
+                                    background: #ffffff;
+                                    animate x { duration: 150ms; }
+                                }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-previews(); } }
                     }
 
                     Rectangle {

@@ -24,7 +24,7 @@ use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
     apps, audio, autostart, catalog, colorpick, hotkey, icons, keyhook, media, mousehook, network,
-    pins, popup, shell, tray, wallpaper, watchdog, winevents,
+    pins, popup, shell, thumbs, tray, wallpaper, watchdog, winevents,
 };
 use crate::{
     AllApps, AppItem, Appearance, Bar, IconPicker, LaunchItem, Launcher, MediaPopup, MenuItem,
@@ -119,6 +119,14 @@ struct App {
     winlist_hwnd: Cell<isize>,
     /// The app (bar entry key) the window list is showing, and its windows.
     winlist_for: RefCell<(String, Vec<isize>)>,
+    /// Where the previews are lined up (bar coordinates).
+    preview_anchor: Cell<f32>,
+    /// Live thumbnails in the previews, one per window (None: minimized).
+    thumbs: RefCell<Vec<Option<thumbs::Thumb>>>,
+    /// The app icon under the pointer (-1: none), and hover timing.
+    hover_tile: Cell<i32>,
+    hover_timer: Timer,
+    leave_timer: Timer,
     /// Windows asking for attention (flashing).
     attention: RefCell<std::collections::HashSet<isize>>,
     /// Main color of each app's own icon, by app name (lower case).
@@ -266,6 +274,11 @@ pub fn main() {
         picker_hwnd: Cell::new(0),
         winlist_hwnd: Cell::new(0),
         winlist_for: RefCell::new((String::new(), Vec::new())),
+        preview_anchor: Cell::new(0.0),
+        thumbs: RefCell::new(Vec::new()),
+        hover_tile: Cell::new(-1),
+        hover_timer: Timer::default(),
+        leave_timer: Timer::default(),
         attention: RefCell::new(Default::default()),
         app_colors: RefCell::new(HashMap::new()),
         picker_for: RefCell::new(None),
@@ -1058,6 +1071,7 @@ impl App {
             return;
         }
         if entry.windows.len() == 1 {
+            self.hover_timer.stop();
             let w = entry.windows[0];
             if w == focus && !apps::is_minimized(w) {
                 apps::minimize(w);
@@ -1066,8 +1080,16 @@ impl App {
             }
             return;
         }
-        // Several windows: show them so you can pick one.
-        self.open_window_list(&entry.key, &entry.name, &entry.windows, focus);
+        // Several windows: show their previews right away (a second click,
+        // or a click while they're showing, puts them away).
+        let same = self.winlist_for.borrow().0 == entry.key;
+        if same && (self.is_visible(Popup::Windows) || self.just_clicked_away(Popup::Windows)) {
+            self.click_away.borrow_mut().take();
+            self.hide_popups();
+            return;
+        }
+        let _ = focus;
+        self.open_previews(i, false, self.bar.get_click_x());
     }
 
     fn bar_app_menu(self: &Rc<Self>, i: usize) {
@@ -1870,6 +1892,9 @@ impl App {
         let _ = self.tray_popup.hide();
         let _ = self.media.hide();
         let _ = self.winlist.hide();
+        self.thumbs.borrow_mut().clear();
+        self.hover_timer.stop();
+        self.leave_timer.stop();
         self.media_tick.stop();
         self.tray_menu_pid.set(0);
         mousehook::stop();
@@ -2060,6 +2085,7 @@ impl App {
             _ => 2,
         });
         ui.set_media_player(cfg.media_player);
+        ui.set_window_previews(cfg.window_previews);
         ui.set_match_wallpaper(cfg.match_wallpaper);
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
             palette
@@ -2178,6 +2204,9 @@ impl App {
                     c.launcher_position = if i == 1 { "center" } else { "above-start" }.into()
                 })
             })
+        });
+        ui.on_toggle_previews(|| {
+            with_app(|a| a.change(|c| c.window_previews = !c.window_previews))
         });
         ui.on_toggle_media(|| {
             with_app(|a| {
@@ -3180,42 +3209,37 @@ impl App {
 // ---------------------------------------------------------------------------
 
 impl App {
-    /// Shows an app's windows above its icon (or closes the list if it was
-    /// already showing them).
-    fn open_window_list(&self, key: &str, name: &str, windows: &[isize], focus: isize) {
-        let same = self.winlist_for.borrow().0 == key;
-        if same && (self.is_visible(Popup::Windows) || self.just_clicked_away(Popup::Windows)) {
-            self.click_away.borrow_mut().take();
-            self.hide_popups();
+    /// Shows previews of app `i`'s windows above its icon (anchored at
+    /// `anchor_x`, in bar coordinates). Hover-opened previews don't take focus.
+    fn open_previews(&self, i: usize, by_hover: bool, anchor_x: f32) {
+        let Some(entry) = self.state.borrow().entries.get(i).cloned() else {
             return;
-        }
-        if self.winlist_hwnd.get() == 0 {
+        };
+        if entry.windows.is_empty() || self.winlist_hwnd.get() == 0 {
             return;
         }
         self.hide_popups();
-        *self.winlist_for.borrow_mut() = (key.to_string(), windows.to_vec());
-        self.winlist.set_app_name(name.into());
-        self.fill_window_list(focus);
-
-        let s = popup::scale(self.own.get());
-        let bar = popup::window_rect(self.own.get());
-        let mon = popup::monitor_area();
-        let w = (340.0 * s) as i32;
-        let h = (self.winlist.get_wanted_height() * s) as i32;
-        let mid = bar.left + (self.bar.get_click_x() * s) as i32;
-        let x = (mid - w / 2)
-            .min(mon.right - w - (10.0 * s) as i32)
-            .max(mon.left + (10.0 * s) as i32);
-        let y = bar.top - h - (10.0 * s) as i32;
-        popup::place(self.winlist_hwnd.get(), x, y, w, h);
-        let _ = self.winlist.show();
-        popup::place(self.winlist_hwnd.get(), x, y, w, h);
-        popup::focus(self.winlist_hwnd.get());
+        *self.winlist_for.borrow_mut() = (entry.key.clone(), entry.windows.clone());
+        self.preview_anchor.set(anchor_x);
+        let icon = {
+            let mut st = self.state.borrow_mut();
+            let pinned = entry.pinned.map(|p| st.cfg.pinned[p].clone());
+            icon_for(&mut st.icons, &entry.key, pinned.as_ref())
+        };
+        self.winlist.set_app_name(entry.name.clone().into());
+        self.winlist.set_app_has_icon(icon.is_some());
+        self.winlist.set_app_icon(icon.unwrap_or_default());
+        self.layout_previews();
+        if !by_hover {
+            popup::focus(self.winlist_hwnd.get());
+        }
         self.set_visible(Popup::Windows, true);
     }
 
-    fn fill_window_list(&self, focus: isize) {
+    /// Fills, sizes and places the previews and their live thumbnails.
+    fn layout_previews(&self) {
         let windows = self.winlist_for.borrow().1.clone();
+        let focus = apps::foreground_raw();
         let entries: Vec<WinEntry> = windows
             .iter()
             .map(|&h| {
@@ -3227,14 +3251,123 @@ impl App {
                         title.into()
                     },
                     focused: h == focus,
+                    minimized: apps::is_minimized(h),
                 }
             })
             .collect();
         self.winlist
             .set_windows(ModelRc::new(VecModel::from(entries)));
+
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let mon = popup::monitor_area();
+        let w = (self.winlist.get_wanted_width() * s).round() as i32;
+        let h = (self.winlist.get_wanted_height() * s).round() as i32;
+        let mid = bar.left + (self.preview_anchor.get() * s) as i32;
+        let x = (mid - w / 2)
+            .min(mon.right - w - (10.0 * s) as i32)
+            .max(mon.left + (10.0 * s) as i32);
+        let y = bar.top - h - (10.0 * s) as i32;
+        let hwnd = self.winlist_hwnd.get();
+        popup::place(hwnd, x, y, w, h);
+        let _ = self.winlist.show();
+        popup::place(hwnd, x, y, w, h);
+
+        // Live pictures, each inside its card's box (windowlist.slint:
+        // box 220 x 138 at card + 8, 52; inset 3 so the outlines show).
+        let mut thumbs = self.thumbs.borrow_mut();
+        thumbs.clear();
+        for (n, &src) in windows.iter().enumerate() {
+            let t = thumbs::Thumb::new(hwnd, src);
+            if let Some(t) = &t {
+                let px = |v: f32| (v * s).round() as i32;
+                let left = 10.0 + n as f32 * 246.0 + 8.0 + 3.0;
+                t.place(windows::Win32::Foundation::RECT {
+                    left: px(left),
+                    top: px(52.0 + 3.0),
+                    right: px(left + 214.0),
+                    bottom: px(52.0 + 3.0 + 132.0),
+                });
+            }
+            thumbs.push(t);
+        }
+    }
+
+    /// The pointer went onto or off app `i`'s icon.
+    fn on_app_hover(&self, i: i32, on: bool) {
+        if !on {
+            if self.hover_tile.get() == i {
+                self.hover_tile.set(-1);
+            }
+            self.hover_timer.stop();
+            if self.is_visible(Popup::Windows) {
+                self.watch_leave();
+            }
+            return;
+        }
+        self.hover_tile.set(i);
+        if !self.state.borrow().cfg.window_previews {
+            return;
+        }
+        // Another popup is open: stay out of its way.
+        if self.visible.borrow().iter().any(|p| *p != Popup::Windows) {
+            return;
+        }
+        let (key, has_windows) = match self.state.borrow().entries.get(i as usize) {
+            Some(e) => (e.key.clone(), !e.windows.is_empty()),
+            None => return,
+        };
+        let showing = self.is_visible(Popup::Windows);
+        if !has_windows {
+            // Nothing to preview; let the other app's previews go.
+            if showing {
+                self.hide_popups();
+            }
+            return;
+        }
+        if showing {
+            // Already showing previews: switch at once.
+            if self.winlist_for.borrow().0 != key {
+                self.open_previews(i as usize, true, self.bar.get_hover_x());
+            }
+            return;
+        }
+        self.hover_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(450),
+            move || {
+                with_app(|a| {
+                    let busy = a.visible.borrow().iter().any(|p| *p != Popup::Windows);
+                    if a.hover_tile.get() == i && !busy {
+                        a.open_previews(i as usize, true, a.bar.get_hover_x());
+                    }
+                })
+            },
+        );
+    }
+
+    /// Closes the previews once the pointer is off both them and the icons.
+    fn watch_leave(&self) {
+        self.leave_timer
+            .start(TimerMode::Repeated, Duration::from_millis(300), || {
+                with_app(|a| {
+                    if !a.is_visible(Popup::Windows) {
+                        a.leave_timer.stop();
+                        return;
+                    }
+                    let (x, y) = popup::cursor();
+                    if a.hover_tile.get() >= 0 || popup::contains(a.winlist_hwnd.get(), x, y) {
+                        return;
+                    }
+                    a.leave_timer.stop();
+                    a.hide_popups();
+                })
+            });
     }
 
     fn wire_window_list(self: &Rc<Self>) {
+        self.bar
+            .on_app_hover(|i, on| with_app(|a| a.on_app_hover(i, on)));
         self.winlist.on_activate(|i| {
             with_app(|a| {
                 let h = a.winlist_for.borrow().1.get(i as usize).copied();
@@ -3269,18 +3402,7 @@ impl App {
                             return;
                         }
                         a.winlist_for.borrow_mut().1 = left;
-                        a.fill_window_list(apps::foreground_raw());
-                        // Shrink to fit, keeping the bottom edge in place.
-                        let s = popup::scale(a.own.get());
-                        let r = popup::window_rect(a.winlist_hwnd.get());
-                        let h = (a.winlist.get_wanted_height() * s) as i32;
-                        popup::place(
-                            a.winlist_hwnd.get(),
-                            r.left,
-                            r.bottom - h,
-                            r.right - r.left,
-                            h,
-                        );
+                        a.layout_previews();
                         a.refresh();
                     })
                 });

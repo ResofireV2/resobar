@@ -41,6 +41,8 @@ pub struct Config {
     pub launcher_position: String,
     /// Highlight for apps asking for attention (hex color).
     pub attention: String,
+    /// Show previews of an app's windows when resting on its icon.
+    pub window_previews: bool,
     /// Show what's playing (media pill and now-playing panel) by the tray.
     pub media_player: bool,
     /// How windows are drawn: software (CPU, lighter) or gpu.
@@ -101,6 +103,7 @@ impl Default for Config {
             icon_align: "center".into(),
             launcher_position: "above-start".into(),
             attention: "#FF8A4C".into(),
+            window_previews: true,
             media_player: false,
             renderer: "software".into(),
             clock_24h: false,

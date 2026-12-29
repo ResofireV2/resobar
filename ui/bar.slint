@@ -36,6 +36,7 @@ component AppTile inherits Rectangle {
     callback drag-started();
     callback drag-moved(length);
     callback drag-ended();
+    callback hovered(bool);
 
     property <length> press-x;
     property <bool> moved-far;
@@ -107,6 +108,7 @@ component AppTile inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: root.dragging ? grabbing : pointer;
+        changed has-hover => { root.hovered(self.has-hover); }
         clicked => {
             // A drag isn't a click.
             if (!root.moved-far) { root.clicked(); }
@@ -271,6 +273,10 @@ export component Bar inherits Window {
     callback eject-clicked();
     callback media-clicked();
     callback clock-clicked();
+    // The pointer went onto (true) or off (false) an app's icon.
+    callback app-hover(int, bool);
+    // Middle of the icon last hovered, for lining up its previews.
+    out property <length> hover-x;
     // Middle of the icon last clicked, for the window list.
     out property <length> click-x;
     callback app-moved(int, int); // from, to
@@ -371,7 +377,13 @@ export component Bar inherits Window {
                 root.app-clicked(i);
             }
             menu => { root.app-menu(i); }
+            hovered(on) => {
+                if (on) { root.hover-x = self.center-x; }
+                root.app-hover(i, on);
+            }
             drag-started => {
+                // Dragging, not looking: no previews.
+                root.app-hover(i, false);
                 root.drag-from = i;
                 root.drag-lo = i < root.pinned-count ? 0 : root.pinned-count;
                 root.drag-hi = i < root.pinned-count ? root.pinned-count - 1 : root.apps.length - 1;
