@@ -160,6 +160,18 @@ export component Appearance inherits Window {
                                 accent: root.accent;
                                 clicked => { root.pick-shape(i); }
                                 TileShape { shape: s; size: 26px; fill: root.accent; edge: transparent; edge-width: 0px; }
+                                // No button: corner brackets.
+                                if s == "none": Path {
+                                    width: 24px;
+                                    height: 24px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3";
+                                    fill: transparent;
+                                    stroke: root.accent;
+                                    stroke-width: 2px;
+                                    stroke-line-cap: round;
+                                }
                             }
                         }
                     }

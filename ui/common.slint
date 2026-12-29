@@ -85,7 +85,8 @@ export component TileShape inherits Rectangle {
     property <length> big: root.shape == "circle" || root.shape == "leaf" ? size / 2 : (root.shape == "square" ? size * 0.12 : size * 0.3);
     property <length> small: root.shape == "leaf" ? size * 0.14 : big;
 
-    if root.shape != "hexagon": Rectangle {
+    // "none": no button drawn at all.
+    if root.shape != "hexagon" && root.shape != "none": Rectangle {
         width: root.size;
         height: root.size;
         background: root.fill;
@@ -126,28 +127,30 @@ export component AppIcon inherits Rectangle {
         fill: #ffffff0f;
         edge: #ffffff14;
     }
+    // With no button, the icon gets the button's room.
+    property <bool> bare: root.shape == "none";
     if item.line != "": Path {
-        width: root.size * 0.6;
-        height: root.size * 0.6;
+        width: root.size * (root.bare ? 0.78 : 0.6);
+        height: root.size * (root.bare ? 0.78 : 0.6);
         viewbox-width: 24;
         viewbox-height: 24;
         commands: item.line;
         fill: transparent;
         stroke: root.line-color;
-        stroke-width: root.size * 0.6 / 24 * 1.75;
+        stroke-width: root.size * (root.bare ? 0.78 : 0.6) / 24 * 1.75;
         stroke-line-cap: round;
         stroke-line-join: round;
     }
     if item.line == "" && item.has-icon: Image {
         source: item.icon;
-        width: root.size * 0.74;
-        height: root.size * 0.74;
+        width: root.size * (root.bare ? 0.94 : 0.74);
+        height: root.size * (root.bare ? 0.94 : 0.74);
         image-fit: contain;
         colorize: root.icon-tint;
     }
     if item.line == "" && !item.has-icon: Text {
         text: item.letter;
-        font-size: size * 0.42;
+        font-size: size * (root.bare ? 0.56 : 0.42);
         font-weight: 700;
         color: #E8ECF5;
     }

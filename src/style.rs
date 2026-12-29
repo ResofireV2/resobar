@@ -4,7 +4,8 @@
 use crate::Glyph;
 use slint::Color;
 
-pub const SHAPES: [&str; 5] = ["rounded", "circle", "square", "hexagon", "leaf"];
+/// "none": no button at all; the icon sits right on the bar.
+pub const SHAPES: [&str; 6] = ["rounded", "circle", "square", "hexagon", "leaf", "none"];
 pub const STYLES: [&str; 4] = ["color", "mono", "accent", "line"];
 
 pub const BAR_TONES: [(&str, &str); 12] = [

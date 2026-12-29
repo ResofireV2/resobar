@@ -33,6 +33,8 @@ component AppTile inherits Rectangle {
 
     property <length> press-x;
     property <bool> moved-far;
+    // No button: the icon gets the button's room.
+    property <bool> bare: root.shape == "none";
 
     width: tile;
     height: tile + 14px;
@@ -56,21 +58,21 @@ component AppTile inherits Rectangle {
             animate y { duration: 150ms; easing: ease-out; }
 
             if item.line != "": Path {
-                width: root.tile * 0.56;
-                height: root.tile * 0.56;
+                width: root.tile * (root.bare ? 0.74 : 0.56);
+                height: root.tile * (root.bare ? 0.74 : 0.56);
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: item.line;
                 fill: transparent;
                 stroke: root.line-color;
-                stroke-width: root.tile * 0.56 / 24 * 1.75;
+                stroke-width: root.tile * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
                 stroke-line-cap: round;
                 stroke-line-join: round;
             }
             if item.line == "" && item.has-icon: Image {
                 source: item.icon;
-                width: root.tile * 0.7;
-                height: root.tile * 0.7;
+                width: root.tile * (root.bare ? 0.9 : 0.7);
+                height: root.tile * (root.bare ? 0.9 : 0.7);
                 image-fit: contain;
                 colorize: item.has-tint ? item.tint : root.icon-tint;
             }
@@ -142,7 +144,9 @@ component StartButton inherits Rectangle {
 
     TileShape {
         x: 0;
-        y: 6px;
+        // No button: lift on hover instead.
+        y: root.shape == "none" && (ta.has-hover || root.open) ? 3px : 6px;
+        animate y { duration: 150ms; easing: ease-out; }
         shape: root.shape;
         size: root.tile;
         fill: root.open ? root.accent.with-alpha(0.26) : (ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
@@ -151,7 +155,7 @@ component StartButton inherits Rectangle {
 
         StartGlyph {
             glyph: root.glyph;
-            size: root.tile * 0.62;
+            size: root.tile * (root.shape == "none" ? 0.8 : 0.62);
             transform-rotation: root.open ? root.turn * 1deg : 0deg;
             animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
         }
