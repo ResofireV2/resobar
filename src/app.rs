@@ -23,12 +23,12 @@ use crate::win::catalog::AppEntry;
 use crate::win::icons::IconPixels;
 use crate::win::startpins::{self, StartPin};
 use crate::win::{
-    apps, audio, catalog, colorpick, hotkey, icons, keyhook, media, mousehook, network, pins,
-    popup, shell, tray, wallpaper, watchdog, winevents,
+    apps, audio, autostart, catalog, colorpick, hotkey, icons, keyhook, media, mousehook, network,
+    pins, popup, shell, tray, wallpaper, watchdog, winevents,
 };
 use crate::{
     AllApps, AppItem, Appearance, Bar, IconPicker, LaunchItem, Launcher, MediaPopup, MenuItem,
-    MenuWin, PickIcon, Swatch, TrayEntry, TrayPopup, VolumePopup,
+    MenuWin, PickIcon, Swatch, TrayEntry, TrayPopup, VolumePopup, WinEntry, WindowList,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -93,6 +93,7 @@ enum Popup {
     Volume,
     Tray,
     Media,
+    Windows,
 }
 
 struct App {
@@ -105,6 +106,7 @@ struct App {
     tray_popup: TrayPopup,
     media: MediaPopup,
     picker: IconPicker,
+    winlist: WindowList,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
@@ -114,6 +116,11 @@ struct App {
     tray_hwnd: Cell<isize>,
     media_hwnd: Cell<isize>,
     picker_hwnd: Cell<isize>,
+    winlist_hwnd: Cell<isize>,
+    /// The app (bar entry key) the window list is showing, and its windows.
+    winlist_for: RefCell<(String, Vec<isize>)>,
+    /// Windows asking for attention (flashing).
+    attention: RefCell<std::collections::HashSet<isize>>,
     /// The app (name, program) the icon picker is choosing for.
     picker_for: RefCell<Option<(String, String)>>,
     /// Icon style + line color last applied, to know when to redraw icons.
@@ -232,6 +239,8 @@ pub fn main() {
         .unwrap_or_else(|e| fail(&format!("Couldn't create the media panel: {e}")));
     let picker = IconPicker::new()
         .unwrap_or_else(|e| fail(&format!("Couldn't create the icon picker: {e}")));
+    let winlist = WindowList::new()
+        .unwrap_or_else(|e| fail(&format!("Couldn't create the window list: {e}")));
 
     let app = Rc::new(App {
         bar,
@@ -243,6 +252,7 @@ pub fn main() {
         tray_popup,
         media: media_popup,
         picker,
+        winlist,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
@@ -252,6 +262,9 @@ pub fn main() {
         tray_hwnd: Cell::new(0),
         media_hwnd: Cell::new(0),
         picker_hwnd: Cell::new(0),
+        winlist_hwnd: Cell::new(0),
+        winlist_for: RefCell::new((String::new(), Vec::new())),
+        attention: RefCell::new(Default::default()),
         picker_for: RefCell::new(None),
         last_look: RefCell::new(String::new()),
         media_tx: RefCell::new(None),
@@ -305,6 +318,7 @@ pub fn main() {
         app.tray_popup.window(),
         app.media.window(),
         app.picker.window(),
+        app.winlist.window(),
     ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
@@ -319,6 +333,7 @@ pub fn main() {
     let _ = app.tray_popup.show();
     let _ = app.media.show();
     let _ = app.picker.show();
+    let _ = app.winlist.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -347,6 +362,7 @@ pub fn main() {
                     native(a.tray_popup.window())?,
                     native(a.media.window())?,
                     native(a.picker.window())?,
+                    native(a.winlist.window())?,
                 ))
             });
             match handles.flatten() {
@@ -360,6 +376,7 @@ pub fn main() {
                     tray_popup,
                     media_popup,
                     picker,
+                    winlist,
                 )) => {
                     started.set(true);
                     with_app(|a| {
@@ -368,12 +385,14 @@ pub fn main() {
                         a.tray_hwnd.set(tray_popup);
                         a.media_hwnd.set(media_popup);
                         a.picker_hwnd.set(picker);
+                        a.winlist_hwnd.set(winlist);
+                        let _ = a.winlist.hide();
                         let _ = a.picker.hide();
                         let _ = a.appearance.hide();
                         let _ = a.volume.hide();
                         let _ = a.tray_popup.hide();
                         let _ = a.media.hide();
-                        for h in [appearance, volume, tray_popup, media_popup, picker] {
+                        for h in [appearance, volume, tray_popup, media_popup, picker, winlist] {
                             popup::prepare(h, (0x2A, 0x30, 0x42));
                         }
                         a.start(bar, launcher, all, menu);
@@ -689,6 +708,8 @@ impl App {
         self.media.set_panel(panel);
         self.picker.set_accent(accent);
         self.picker.set_panel(panel);
+        self.winlist.set_accent(accent);
+        self.winlist.set_panel(panel);
         let line = line_color(cfg, accent);
         self.bar.set_line_color(line);
         self.launcher.set_line_color(line);
@@ -712,6 +733,13 @@ impl App {
             .on_start_clicked(|| with_app(|a| a.toggle_launcher()));
         self.bar
             .on_app_moved(|from, to| with_app(|a| a.move_app(from as usize, to as usize)));
+        self.bar.on_clock_clicked(|| {
+            with_app(|a| a.hide_popups());
+            apps::launch("ms-actioncenter:", None);
+        });
+        shell::listen_shell(|code, h| with_app(|a| a.on_shell_event(code, h)));
+        autostart::refresh_path();
+        self.wire_window_list();
 
         // Launcher
         self.launcher
@@ -863,6 +891,7 @@ impl App {
             self.volume_hwnd.get(),
             self.tray_hwnd.get(),
             self.media_hwnd.get(),
+            self.winlist_hwnd.get(),
         ];
 
         let target = self.tone_target();
@@ -958,7 +987,12 @@ impl App {
                 }
             }
             let exe = pinned.as_ref().map(|p| p.path.as_str()).unwrap_or(&e.key);
+            let attention = {
+                let att = self.attention.borrow();
+                e.windows.iter().any(|w| att.contains(w))
+            };
             items.push(AppItem {
+                attention,
                 line: line_icon(&st.cfg, &e.name, exe).into(),
                 name: e.name.clone().into(),
                 has_icon: icon.is_some(),
@@ -1021,12 +1055,8 @@ impl App {
             }
             return;
         }
-        // Several windows: cycle through them.
-        if entry.windows.contains(&focus) {
-            apps::activate(*entry.windows.last().unwrap());
-        } else {
-            apps::activate(entry.windows[0]);
-        }
+        // Several windows: show them so you can pick one.
+        self.open_window_list(&entry.key, &entry.name, &entry.windows, focus);
     }
 
     fn bar_app_menu(self: &Rc<Self>, i: usize) {
@@ -1114,8 +1144,14 @@ impl App {
         const REIMPORT: i32 = 13;
         const DIAG: i32 = 14;
         const EXIT: i32 = 12;
+        const AUTOSTART: i32 = 16;
         let items = vec![
             item(APPEARANCE, "Appearance…"),
+            MenuItem {
+                id: AUTOSTART,
+                label: "Start with Windows".into(),
+                kind: if autostart::is_on() { "on" } else { "off" }.into(),
+            },
             item(OPEN_CONFIG, "Open config file"),
             item(RELOAD, "Reload config"),
             item(REIMPORT, "Re-import Windows taskbar and Start pins"),
@@ -1125,6 +1161,7 @@ impl App {
         ];
         self.show_menu(items, None, |id| {
             with_app(|a| match id {
+                AUTOSTART => autostart::set(!autostart::is_on()),
                 APPEARANCE => a.open_appearance(),
                 OPEN_CONFIG => open_config_file(),
                 RELOAD => {
@@ -1783,6 +1820,7 @@ impl App {
         let _ = self.volume.hide();
         let _ = self.tray_popup.hide();
         let _ = self.media.hide();
+        let _ = self.winlist.hide();
         self.media_tick.stop();
         self.tray_menu_pid.set(0);
         mousehook::stop();
@@ -1817,6 +1855,7 @@ impl App {
             Popup::Volume => self.volume_hwnd.get(),
             Popup::Tray => self.tray_hwnd.get(),
             Popup::Media => self.media_hwnd.get(),
+            Popup::Windows => self.winlist_hwnd.get(),
         }
     }
 
@@ -1858,6 +1897,7 @@ impl App {
             self.volume_hwnd.get(),
             self.tray_hwnd.get(),
             self.media_hwnd.get(),
+            self.winlist_hwnd.get(),
         ];
         // Focus bounced away the instant the popup appeared (common when a
         // maximized window was active): take it back instead of closing.
@@ -1882,6 +1922,7 @@ impl App {
                         a.volume_hwnd.get(),
                         a.tray_hwnd.get(),
                         a.media_hwnd.get(),
+                        a.winlist_hwnd.get(),
                     ];
                     let tray_pid = a.tray_menu_pid.get();
                     if tray_pid != 0 && popup::foreground_pid() == tray_pid {
@@ -3040,5 +3081,139 @@ impl App {
                 let _ = a.picker.hide();
             })
         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window list and attention
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// Shows an app's windows above its icon (or closes the list if it was
+    /// already showing them).
+    fn open_window_list(&self, key: &str, name: &str, windows: &[isize], focus: isize) {
+        let same = self.winlist_for.borrow().0 == key;
+        if same && (self.is_visible(Popup::Windows) || self.just_clicked_away(Popup::Windows)) {
+            self.click_away.borrow_mut().take();
+            self.hide_popups();
+            return;
+        }
+        if self.winlist_hwnd.get() == 0 {
+            return;
+        }
+        self.hide_popups();
+        *self.winlist_for.borrow_mut() = (key.to_string(), windows.to_vec());
+        self.winlist.set_app_name(name.into());
+        self.fill_window_list(focus);
+
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let mon = popup::monitor_area();
+        let w = (340.0 * s) as i32;
+        let h = (self.winlist.get_wanted_height() * s) as i32;
+        let mid = bar.left + (self.bar.get_click_x() * s) as i32;
+        let x = (mid - w / 2)
+            .min(mon.right - w - (10.0 * s) as i32)
+            .max(mon.left + (10.0 * s) as i32);
+        let y = bar.top - h - (10.0 * s) as i32;
+        popup::place(self.winlist_hwnd.get(), x, y, w, h);
+        let _ = self.winlist.show();
+        popup::place(self.winlist_hwnd.get(), x, y, w, h);
+        popup::focus(self.winlist_hwnd.get());
+        self.set_visible(Popup::Windows, true);
+    }
+
+    fn fill_window_list(&self, focus: isize) {
+        let windows = self.winlist_for.borrow().1.clone();
+        let entries: Vec<WinEntry> = windows
+            .iter()
+            .map(|&h| {
+                let title = apps::window_title(h);
+                WinEntry {
+                    title: if title.is_empty() {
+                        "(untitled)".into()
+                    } else {
+                        title.into()
+                    },
+                    focused: h == focus,
+                }
+            })
+            .collect();
+        self.winlist
+            .set_windows(ModelRc::new(VecModel::from(entries)));
+    }
+
+    fn wire_window_list(self: &Rc<Self>) {
+        self.winlist.on_activate(|i| {
+            with_app(|a| {
+                let h = a.winlist_for.borrow().1.get(i as usize).copied();
+                a.hide_popups();
+                if let Some(h) = h {
+                    apps::activate(h);
+                }
+            })
+        });
+        self.winlist.on_close_one(|i| {
+            with_app(|a| {
+                let Some(h) = a.winlist_for.borrow().1.get(i as usize).copied() else {
+                    return;
+                };
+                apps::close(h);
+                // Give the window a moment to close (or ask to save first).
+                Timer::single_shot(Duration::from_millis(350), || {
+                    with_app(|a| {
+                        if !a.is_visible(Popup::Windows) {
+                            return;
+                        }
+                        let left: Vec<isize> = a
+                            .winlist_for
+                            .borrow()
+                            .1
+                            .iter()
+                            .copied()
+                            .filter(|&w| apps::is_window(w))
+                            .collect();
+                        if left.is_empty() {
+                            a.hide_popups();
+                            return;
+                        }
+                        a.winlist_for.borrow_mut().1 = left;
+                        a.fill_window_list(apps::foreground_raw());
+                        // Shrink to fit, keeping the bottom edge in place.
+                        let s = popup::scale(a.own.get());
+                        let r = popup::window_rect(a.winlist_hwnd.get());
+                        let h = (a.winlist.get_wanted_height() * s) as i32;
+                        popup::place(
+                            a.winlist_hwnd.get(),
+                            r.left,
+                            r.bottom - h,
+                            r.right - r.left,
+                            h,
+                        );
+                        a.refresh();
+                    })
+                });
+            })
+        });
+        self.winlist.on_dismiss(|| with_app(|a| a.hide_popups()));
+    }
+
+    /// Shell events: an app asking for attention, or windows activating or
+    /// closing (which ends the request).
+    fn on_shell_event(&self, code: u32, h: isize) {
+        let changed = match code {
+            shell::SHELL_FLASH => {
+                // Already in front: nothing to point at.
+                h != apps::foreground_raw() && self.attention.borrow_mut().insert(h)
+            }
+            shell::SHELL_ACTIVATED | shell::SHELL_RUDE_ACTIVATED | shell::SHELL_DESTROYED => {
+                self.attention.borrow_mut().remove(&h)
+            }
+            _ => false,
+        };
+        if changed {
+            self.state.borrow_mut().signature.clear();
+            self.refresh_soon();
+        }
     }
 }

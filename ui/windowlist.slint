@@ -1,0 +1,104 @@
+export struct WinEntry {
+    title: string,
+    focused: bool,
+}
+
+// The windows of one app, shown above its icon when it has more than one.
+export component WindowList inherits Window {
+    title: "Resobar Windows";
+    no-frame: true;
+    always-on-top: true;
+    width: 340px;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <color> accent: #F5A524;
+    in property <color> panel: #121726;
+    in property <string> app-name;
+    in property <[WinEntry]> windows;
+
+    callback activate(int);
+    callback close-one(int);
+    callback dismiss();
+
+    // Header 30, row 42 each, padding 8 top and bottom.
+    out property <length> wanted-height: 16px + 30px + root.windows.length * 42px;
+
+    background: panel;
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.dismiss(); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 8px;
+            alignment: start;
+
+            HorizontalLayout {
+                height: 30px;
+                padding-left: 12px;
+                Text {
+                    text: root.app-name;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: #A4ADC2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            for w[i] in root.windows: Rectangle {
+                height: 42px;
+                border-radius: 9px;
+                background: ta.has-hover ? #ffffff14 : (w.focused ? #ffffff0a : transparent);
+
+                // Which window is active.
+                Rectangle {
+                    x: 4px;
+                    width: 3px;
+                    height: 18px;
+                    border-radius: 1.5px;
+                    background: w.focused ? root.accent : transparent;
+                }
+                Text {
+                    x: 14px;
+                    width: parent.width - 14px - 40px;
+                    text: w.title;
+                    font-size: 14px;
+                    color: #E8ECF5;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.activate(i); }
+                }
+                // Close button, shown on hover.
+                Rectangle {
+                    x: parent.width - 38px;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    opacity: ta.has-hover || cta.has-hover ? 1 : 0;
+                    background: cta.has-hover ? #FF8A7333 : transparent;
+                    Path {
+                        width: 12px;
+                        height: 12px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M6 6L18 18M18 6L6 18";
+                        fill: transparent;
+                        stroke: cta.has-hover ? #FF9B8A : #C9D1E3;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                    }
+                    cta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-one(i); }
+                    }
+                }
+            }
+        }
+    }
+}

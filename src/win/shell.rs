@@ -39,6 +39,30 @@ static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 static BAR_HEIGHT_LOGICAL: AtomicU32 = AtomicU32::new(0);
 static FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set while the size slider is moving; screen space is reserved once it stops.
+/// Window events from the shell (an app asking for attention, a window being
+/// activated or closed): (code, window).
+static ON_SHELL: std::sync::OnceLock<fn(u32, isize)> = std::sync::OnceLock::new();
+static SHELLHOOK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// Codes passed to the `listen_shell` callback.
+pub const SHELL_FLASH: u32 = 0x8006; // HSHELL_FLASH: app wants attention
+pub const SHELL_ACTIVATED: u32 = 4; // HSHELL_WINDOWACTIVATED
+pub const SHELL_RUDE_ACTIVATED: u32 = 0x8004; // HSHELL_RUDEAPPACTIVATED
+pub const SHELL_DESTROYED: u32 = 2; // HSHELL_WINDOWDESTROYED
+
+/// Starts receiving shell window events on the bar window.
+pub fn listen_shell(on_event: fn(u32, isize)) {
+    let _ = ON_SHELL.set(on_event);
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        SHELLHOOK.get_or_init(|| RegisterWindowMessageW(w!("SHELLHOOK")));
+        let _ = windows::Win32::UI::WindowsAndMessaging::RegisterShellHookWindow(hwnd);
+    }
+}
+
 static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -400,6 +424,12 @@ unsafe extern "system" fn subclass_proc(
     const WM_MOUSEACTIVATE: u32 = 0x0021;
     const MA_NOACTIVATE: isize = 3;
     const WM_STYLECHANGING: u32 = 0x007C;
+    if SHELLHOOK.get().is_some_and(|m| *m == msg) {
+        if let Some(f) = ON_SHELL.get() {
+            f((wparam.0 & 0xFFFF) as u32, lparam.0);
+        }
+        return LRESULT(0);
+    }
     // Clicking the bar never takes focus from the app (or popup) you're in.
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE);

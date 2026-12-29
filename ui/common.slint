@@ -21,7 +21,8 @@ export struct TrayEntry {
 export struct MenuItem {
     id: int,
     label: string,
-    // "item", "header" (greyed title), "separator" or "danger" (red item)
+    // "item", "header" (greyed title), "separator", "danger" (red item),
+    // or "on" / "off" (an item with a check mark when on)
     kind: string,
 }
 

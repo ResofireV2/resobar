@@ -28,7 +28,8 @@ export component MenuWin inherits Window {
             for item in root.items: Rectangle {
                 height: item.kind == "separator" ? 9px : (item.kind == "header" ? 30px : 38px);
                 border-radius: 9px;
-                background: (item.kind == "item" || item.kind == "danger") && ta.has-hover ? #ffffff14 : transparent;
+                property <bool> clickable: item.kind == "item" || item.kind == "danger" || item.kind == "on" || item.kind == "off";
+                background: self.clickable && ta.has-hover ? #ffffff14 : transparent;
 
                 if item.kind == "separator": Rectangle {
                     height: 1px;
@@ -46,8 +47,21 @@ export component MenuWin inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                 }
+                if item.kind == "on": Path {
+                    x: parent.width - 30px;
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M5 12l5 5L20 7";
+                    fill: transparent;
+                    stroke: root.accent;
+                    stroke-width: 2.4px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
                 ta := TouchArea {
-                    enabled: item.kind == "item" || item.kind == "danger";
+                    enabled: parent.clickable;
                     mouse-cursor: self.enabled ? pointer : default;
                     clicked => { root.chosen(item.id); }
                 }

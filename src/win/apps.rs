@@ -289,3 +289,8 @@ pub fn window_title(h: isize) -> String {
     let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd(h), &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
+
+/// True while the window still exists.
+pub fn is_window(h: isize) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd(h))).as_bool() }
+}

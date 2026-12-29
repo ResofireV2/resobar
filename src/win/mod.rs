@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod audio;
+pub mod autostart;
 pub mod catalog;
 pub mod colorpick;
 pub mod hotkey;

@@ -7,6 +7,8 @@ export struct AppItem {
     has-icon: bool,
     // Line icon path data (24×24); drawn instead of `icon` when set.
     line: string,
+    // The app is asking for attention (flashing in Windows' taskbar).
+    attention: bool,
     tint: color,
     has-tint: bool,
     letter: string,
@@ -33,6 +35,8 @@ component AppTile inherits Rectangle {
 
     property <length> press-x;
     property <bool> moved-far;
+    // Middle of the tile on screen, for lining up the window list above it.
+    out property <length> center-x: self.absolute-position.x + self.width / 2;
     // No button: the icon gets the button's room.
     property <bool> bare: root.shape == "none";
 
@@ -53,8 +57,8 @@ component AppTile inherits Rectangle {
             y: root.dragging ? 0px : (ta.has-hover ? 2px : 6px);
             shape: root.shape;
             size: root.tile;
-            fill: item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d);
-            edge: root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a);
+            fill: item.attention ? #FF8A3D5e : (item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d));
+            edge: item.attention ? #FF8A3D : (root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a));
             animate y { duration: 150ms; easing: ease-out; }
 
             if item.line != "": Path {
@@ -88,10 +92,10 @@ component AppTile inherits Rectangle {
         Rectangle {
             y: root.tile + 6px + 2px;
             height: 3px;
-            width: item.focused ? 22px : (item.running ? 8px : 0px);
+            width: item.attention || item.focused ? 22px : (item.running ? 8px : 0px);
             x: (root.tile - self.width) / 2;
             border-radius: 1.5px;
-            background: item.focused ? root.accent : #E8ECF5b0;
+            background: item.attention ? #FF8A3D : (item.focused ? root.accent : #E8ECF5b0);
             opacity: root.dragging ? 0 : 1;
             animate width { duration: 180ms; easing: ease-out; }
         }
@@ -260,6 +264,9 @@ export component Bar inherits Window {
     callback tray-clicked();
     callback eject-clicked();
     callback media-clicked();
+    callback clock-clicked();
+    // Middle of the icon last clicked, for the window list.
+    out property <length> click-x;
     callback app-moved(int, int); // from, to
 
     // Reordering: pinned icons move among pinned ones, running among running.
@@ -352,7 +359,10 @@ export component Bar inherits Window {
                 : (root.drag-from < 0 ? 0px
                 : (root.drag-from < i && i <= root.drag-to ? -root.step
                 : (root.drag-to <= i && i < root.drag-from ? root.step : 0px)));
-            clicked => { root.app-clicked(i); }
+            clicked => {
+                root.click-x = self.center-x;
+                root.app-clicked(i);
+            }
             menu => { root.app-menu(i); }
             drag-started => {
                 root.drag-from = i;
@@ -545,23 +555,38 @@ export component Bar inherits Window {
                 clicked => { root.volume-clicked(); }
                 scrolled(dy) => { root.volume-scrolled(dy / 1px); }
             }
-            Rectangle { width: 8px; }
+            Rectangle { width: 2px; }
 
-            VerticalLayout {
-                alignment: center;
-                spacing: 1px;
-                Text {
-                    text: root.time-text;
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: #E8ECF5;
-                    horizontal-alignment: right;
+            // Clicking the clock opens Windows' calendar and notifications.
+            Rectangle {
+                y: (root.height - self.height) / 2;
+                height: 46px;
+                border-radius: 10px;
+                background: cta.has-hover ? #ffffff10 : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: root.time-text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: #E8ECF5;
+                            horizontal-alignment: right;
+                        }
+                        Text {
+                            text: root.date-text;
+                            font-size: 12px;
+                            color: #A4ADC2;
+                            horizontal-alignment: right;
+                        }
+                    }
                 }
-                Text {
-                    text: root.date-text;
-                    font-size: 12px;
-                    color: #A4ADC2;
-                    horizontal-alignment: right;
+                cta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clock-clicked(); }
                 }
             }
         }
