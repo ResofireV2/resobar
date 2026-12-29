@@ -5,6 +5,8 @@
 use std::sync::OnceLock;
 
 static DATA: &str = include_str!("../assets/line-icons.txt");
+/// Resobar's own line icons in the same style, for apps Tabler doesn't cover.
+static OWN: &str = include_str!("../assets/resobar-icons.txt");
 
 pub struct Icon {
     pub name: &'static str,
@@ -15,7 +17,9 @@ pub struct Icon {
 fn all() -> &'static [Icon] {
     static ICONS: OnceLock<Vec<Icon>> = OnceLock::new();
     ICONS.get_or_init(|| {
-        DATA.lines()
+        let mut icons: Vec<Icon> = DATA
+            .lines()
+            .chain(OWN.lines())
             .filter_map(|l| {
                 let mut parts = l.splitn(3, '|');
                 Some(Icon {
@@ -24,7 +28,9 @@ fn all() -> &'static [Icon] {
                     path: parts.next()?,
                 })
             })
-            .collect()
+            .collect();
+        icons.sort_by(|a, b| a.name.cmp(b.name));
+        icons
     })
 }
 
@@ -90,6 +96,20 @@ pub fn auto_match(app_name: &str, exe: &str) -> Option<&'static str> {
         .to_lowercase();
     // (word in the app's name or program file, icon)
     const TABLE: &[(&str, &str)] = &[
+        // Drawn for Resobar (assets/resobar-icons.txt)
+        ("zen", "resobar-zen"),
+        ("freetube", "resobar-freetube"),
+        ("thunderbird", "resobar-thunderbird"),
+        ("gog galaxy", "resobar-gog"),
+        ("galaxyclient", "resobar-gog"),
+        ("epic games", "resobar-epic"),
+        ("epicgameslauncher", "resobar-epic"),
+        ("ubisoft", "resobar-ubisoft"),
+        ("ubisoftconnect", "resobar-ubisoft"),
+        ("affinity photo", "resobar-affinity-photo"),
+        ("affinity designer", "resobar-affinity-designer"),
+        ("affinity publisher", "resobar-affinity-publisher"),
+        ("hey", "hand-stop"),
         // Your apps
         ("envelop", "seedling"),
         ("narraloom", "letter-n"),
@@ -203,8 +223,11 @@ mod tests {
         assert_eq!(auto_match("File Explorer", ""), Some("folder"));
         assert_eq!(auto_match("Vivaldi", ""), Some("brand-vivaldi"));
         assert_eq!(auto_match("Envelop", ""), Some("seedling"));
-        assert_eq!(auto_match("Thunderbird", r"c:\x\thunderbird.exe"), None);
-        assert_eq!(auto_match("Affinity Photo 2", ""), None);
+        assert_eq!(auto_match("Thunderbird", r"c:\x\thunderbird.exe"), Some("resobar-thunderbird"));
+        assert_eq!(auto_match("Affinity Photo 2", ""), Some("resobar-affinity-photo"));
+        assert_eq!(auto_match("GOG GALAXY", ""), Some("resobar-gog"));
+        assert_eq!(auto_match("HEY", ""), Some("hand-stop"));
+        assert_eq!(auto_match("Photos", ""), Some("photo"));
         assert_eq!(auto_match("Unicode Viewer", ""), None);
     }
 }

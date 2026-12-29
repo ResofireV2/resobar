@@ -1,0 +1,9 @@
+resobar-zen|zen browser rings|M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M7 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0
+resobar-freetube|freetube youtube video player|M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2zM10 16.5v-9h5.5M10 12h4
+resobar-thunderbird|thunderbird mail email bird|M9 12h8.5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-8.5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM8.5 12.5l4.75 3.3l4.75 -3.3M5 19c-2 -6.5 1.5 -13.5 9 -13.5c1.8 0 3.3 0.7 4.3 1.8l2.7 0.2l-2 1.6c0.3 1 0.2 2 -0.2 2.9M14.5 7.8v0.01
+resobar-gog|gog galaxy games ring orbit|M18.5 7a8 8 0 1 0 1.5 5M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M18 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0
+resobar-epic|epic games store shield|M5 3h14v14l-7 4l-7 -4zM9.5 7h4.5M9.5 7v7h4.5M9.5 10.5h3.5
+resobar-ubisoft|ubisoft swirl spiral games|M20.5 12a8.5 8.5 0 1 1 -8.5 -8.5M12 3.5a8.5 8.5 0 0 1 8.5 8.5M16.5 12a4.5 4.5 0 1 1 -4.5 -4.5a3 3 0 0 1 3 3a1.5 1.5 0 0 1 -1.5 1.5
+resobar-affinity-photo|affinity photo serif editor|M12 3.5l8.5 16h-17zM10 14.5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0
+resobar-affinity-designer|affinity designer serif vector|M12 3.5l8.5 16h-17zM12 3.5l3 16
+resobar-affinity-publisher|affinity publisher serif layout|M12 3.5l8.5 16h-17zM9.5 13h5M8 16.5h8
