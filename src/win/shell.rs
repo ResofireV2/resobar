@@ -63,6 +63,14 @@ pub fn listen_shell(on_event: fn(u32, isize)) {
     }
 }
 
+/// Called when the display, the work area or power state changes (resolution,
+/// scaling, waking from sleep): anything that can knock the bar out of place.
+static ON_DISPLAY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn on_display_change(f: fn()) {
+    let _ = ON_DISPLAY.set(f);
+}
+
 /// Called when Windows says the wallpaper changed.
 static ON_WALLPAPER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
@@ -443,6 +451,21 @@ unsafe extern "system" fn subclass_proc(
     if msg == WM_SETTINGCHANGE && wparam.0 == SPI_SETDESKWALLPAPER {
         if let Some(f) = ON_WALLPAPER.get() {
             f();
+        }
+    }
+    const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const SPI_SETWORKAREA: usize = 0x002F;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+    let display = msg == WM_DISPLAYCHANGE
+        || (msg == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA)
+        || (msg == WM_POWERBROADCAST
+            && (wparam.0 == PBT_APMRESUMESUSPEND || wparam.0 == PBT_APMRESUMEAUTOMATIC));
+    if display {
+        if let Some(f) = ON_DISPLAY.get().copied() {
+            // After this message is handled, so Windows has settled.
+            let _ = slint::invoke_from_event_loop(f);
         }
     }
     // Clicking the bar never takes focus from the app (or popup) you're in.

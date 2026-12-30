@@ -1,12 +1,18 @@
 //! Sees mouse clicks anywhere on screen while a popup is open, so a click
 //! outside it closes it even if the popup never had focus. Installed only
 //! while a popup is showing.
+//!
+//! The hook runs on its own thread: Windows makes every mouse event in the
+//! system wait for a low-level hook, so it must never sit behind the UI.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT, WH_MOUSE_LL,
+    CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_QUIT, WM_USER,
 };
 
 const WM_LBUTTONDOWN: usize = 0x0201;
@@ -16,10 +22,9 @@ const WM_XBUTTONDOWN: usize = 0x020B;
 
 type OnClick = fn(i32, i32);
 
-thread_local! {
-    static HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
-    static ON_CLICK: Cell<Option<OnClick>> = const { Cell::new(None) };
-}
+static ON_CLICK: OnceLock<OnClick> = OnceLock::new();
+/// The hook thread's id while it runs (0: not running).
+static THREAD: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0
@@ -29,10 +34,10 @@ unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         )
     {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if let Some(f) = ON_CLICK.with(Cell::get) {
+        if let Some(f) = ON_CLICK.get().copied() {
             let (x, y) = (info.pt.x, info.pt.y);
-            // Keep the hook quick: handle the click after it's on its way.
-            slint::Timer::single_shot(std::time::Duration::ZERO, move || f(x, y));
+            // Hand the click to the UI thread and return at once.
+            let _ = slint::invoke_from_event_loop(move || f(x, y));
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -40,19 +45,36 @@ unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// Starts watching clicks (no-op if already watching). Call on the UI thread.
 pub fn start(on_click: OnClick) {
-    ON_CLICK.with(|c| c.set(Some(on_click)));
-    if HOOK.with(Cell::get).is_some() {
+    let _ = ON_CLICK.set(on_click);
+    if THREAD.load(Ordering::SeqCst) != 0 {
         return;
     }
-    if let Ok(h) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(callback), None, 0) } {
-        HOOK.with(|c| c.set(Some(h)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("resobar-mouse".into())
+        .spawn(move || unsafe {
+            // Make sure this thread has a message queue before anyone posts to it.
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(callback), None, 0).ok();
+            let _ = tx.send(GetCurrentThreadId());
+            if let Some(hook) = hook {
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        });
+    if spawned.is_ok() {
+        if let Ok(id) = rx.recv_timeout(std::time::Duration::from_secs(1)) {
+            THREAD.store(id, Ordering::SeqCst);
+        }
     }
 }
 
 pub fn stop() {
-    if let Some(h) = HOOK.with(|c| c.take()) {
+    let id = THREAD.swap(0, Ordering::SeqCst);
+    if id != 0 {
         unsafe {
-            let _ = UnhookWindowsHookEx(h);
+            let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
 }

@@ -26,3 +26,34 @@ pub fn state() -> i32 {
         }
     }
 }
+
+/// Calls `on_change` (on the UI thread) whenever Windows says connectivity
+/// changed. False if Windows can't (older versions): check on a timer then.
+pub fn watch(on_change: fn()) -> bool {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::{HANDLE, NO_ERROR};
+    use windows::Win32::NetworkManagement::IpHelper::NotifyNetworkConnectivityHintChange;
+    use windows::Win32::Networking::WinSock::NL_NETWORK_CONNECTIVITY_HINT;
+
+    static ON_CHANGE: OnceLock<fn()> = OnceLock::new();
+    let _ = ON_CHANGE.set(on_change);
+
+    unsafe extern "system" fn hint(
+        _ctx: *const core::ffi::c_void,
+        _h: NL_NETWORK_CONNECTIVITY_HINT,
+    ) {
+        if let Some(f) = ON_CHANGE.get().copied() {
+            // Once now, and again shortly: the "internet" part of the state
+            // can take a moment to catch up after a change.
+            let _ = slint::invoke_from_event_loop(move || {
+                f();
+                slint::Timer::single_shot(std::time::Duration::from_secs(3), f);
+            });
+        }
+    }
+
+    let mut handle = HANDLE::default();
+    let rc = unsafe { NotifyNetworkConnectivityHintChange(Some(hint), None, false, &mut handle) };
+    // The registration lasts as long as Resobar runs.
+    rc == NO_ERROR
+}

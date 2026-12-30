@@ -383,12 +383,17 @@ pub fn main() {
 
     // The native windows only exist once the event loop runs, so the take-over
     // happens from inside the loop as soon as they're there.
-    let starter = Timer::default();
+    let starter = Rc::new(Timer::default());
     {
         let attempts = Cell::new(0u32);
         let started = Cell::new(false);
+        // Stops itself once the windows are found (it used to keep firing).
+        let me = Rc::downgrade(&starter);
         starter.start(TimerMode::Repeated, Duration::from_millis(20), move || {
             if started.get() {
+                if let Some(t) = me.upgrade() {
+                    t.stop();
+                }
                 return;
             }
             let handles = with_app_ret(|a| {
@@ -590,7 +595,7 @@ impl App {
         // poll is only a safety net for anything those events miss.
         winevents::hook(|| with_app(|a| a.refresh_soon()));
         let poll = Timer::default();
-        poll.start(TimerMode::Repeated, Duration::from_secs(3), || {
+        poll.start(TimerMode::Repeated, Duration::from_secs(10), || {
             with_app(|a| a.refresh())
         });
         timers.push(poll);
@@ -598,37 +603,51 @@ impl App {
         // The clock only changes once a minute, so it only wakes up then.
         self.tick_clock();
 
-        let guard = Timer::default();
-        guard.start(TimerMode::Repeated, Duration::from_secs(2), || {
+        // Docking, the clock after sleep and the display: Windows announces
+        // these, so they're handled as they happen.
+        shell::on_display_change(|| {
+            with_app(|a| {
+                shell::keep_docked();
+                if a.clock_minute.get() != chrono::Local::now().timestamp() / 60 {
+                    a.tick_clock();
+                }
+            })
+        });
+
+        // Volume: Windows reports changes. Network: Windows reports
+        // connectivity changes too (a slow check only if it can't).
+        audio::watch(|| with_app(|a| a.poll_volume()));
+        let net_tick = || with_app(|a| a.bar.set_net_state(network::state()));
+        net_tick();
+        if !network::watch(net_tick) {
+            let net = Timer::default();
+            net.start(TimerMode::Repeated, Duration::from_secs(60), net_tick);
+            timers.push(net);
+        }
+        self.poll_volume();
+
+        // One safety pass for everything that normally comes as an event:
+        // Windows' own taskbar staying hidden, the bar staying docked, the
+        // clock, and the tray (first in line for apps, no icons of closed apps).
+        let tray_on = self.state.borrow().cfg.system_tray && tray::start(on_tray_change);
+        let safety = Timer::default();
+        safety.start(TimerMode::Repeated, Duration::from_secs(5), move || {
             shell::keep_windows_taskbar_hidden();
             shell::keep_docked();
-            // Timers can stall while the PC sleeps; fix the clock on waking.
             with_app(|a| {
                 if a.clock_minute.get() != chrono::Local::now().timestamp() / 60 {
                     a.tick_clock();
                 }
             });
-        });
-        timers.push(guard);
-
-        // Volume: Windows reports changes. Network: a cheap check now and then.
-        audio::watch(|| with_app(|a| a.poll_volume()));
-        let net = Timer::default();
-        let net_tick = || with_app(|a| a.bar.set_net_state(network::state()));
-        net_tick();
-        net.start(TimerMode::Repeated, Duration::from_secs(5), net_tick);
-        timers.push(net);
-        self.poll_volume();
-
-        // Wallpaper colors: check for a new wallpaper now and then.
-        // System tray.
-        if self.state.borrow().cfg.system_tray && tray::start(on_tray_change) {
-            let keep = Timer::default();
-            keep.start(TimerMode::Repeated, Duration::from_secs(2), || {
+            if tray_on {
                 tray::keep_on_top();
                 tray::prune();
-            });
-            timers.push(keep);
+            }
+        });
+        timers.push(safety);
+
+        // System tray.
+        if tray_on {
             // Apps that were busy at startup can miss the first request; ask
             // twice more while things settle. Icons already listed just update.
             for secs in [3, 10] {
@@ -944,6 +963,8 @@ impl App {
         if own == 0 {
             return;
         }
+        // Cheap, and catches Windows' taskbar reappearing the moment it does.
+        shell::keep_windows_taskbar_hidden();
         let windows = apps::list_windows(own);
         let fg = apps::foreground();
         let ours = [
@@ -1108,7 +1129,7 @@ impl App {
             let Some(e) = st.entries.get(i).cloned() else {
                 return;
             };
-            let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
+            let p = e.pinned.and_then(|i| st.cfg.pinned.get(i).cloned());
             (e, p, st.last_fg)
         };
         if entry.windows.is_empty() {
@@ -1150,7 +1171,7 @@ impl App {
             let Some(e) = st.entries.get(i).cloned() else {
                 return;
             };
-            let p = e.pinned.map(|i| st.cfg.pinned[i].clone());
+            let p = e.pinned.and_then(|i| st.cfg.pinned.get(i).cloned());
             (e, p)
         };
         let mut items = vec![
@@ -3288,7 +3309,7 @@ impl App {
         self.preview_anchor.set(anchor_x);
         let icon = {
             let mut st = self.state.borrow_mut();
-            let pinned = entry.pinned.map(|p| st.cfg.pinned[p].clone());
+            let pinned = entry.pinned.and_then(|p| st.cfg.pinned.get(p).cloned());
             icon_for(&mut st.icons, &entry.key, pinned.as_ref())
         };
         self.winlist.set_app_name(entry.name.clone().into());
