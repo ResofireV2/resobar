@@ -44,6 +44,12 @@ component AppTile inherits Rectangle {
     out property <length> center-x: self.absolute-position.x + self.width / 2;
     // No button: the icon gets the button's room.
     property <bool> bare: root.shape == "none";
+    // Hover effect: lift, grow, highlight or none.
+    in property <string> hover-effect: "lift";
+    property <bool> lift: ta.has-hover && root.hover-effect == "lift";
+    property <bool> grow: ta.has-hover && root.hover-effect == "grow";
+    property <bool> glow: ta.has-hover && root.hover-effect == "highlight";
+    property <bool> brighten: ta.has-hover && root.hover-effect != "none";
 
     width: tile;
     height: tile + 14px;
@@ -57,13 +63,29 @@ component AppTile inherits Rectangle {
         // Neighbors glide aside while dragging; everything settles at once on drop.
         animate x { duration: root.drag-active && !root.dragging ? 160ms : 0ms; easing: ease-out; }
 
+        // Highlight with no button: a soft backdrop instead.
+        if root.bare && root.glow: Rectangle {
+            y: 6px;
+            width: root.tile;
+            height: root.tile;
+            border-radius: root.tile * 0.28;
+            background: #ffffff16;
+        }
         tile-box := TileShape {
             x: 0;
-            y: root.dragging ? 0px : (ta.has-hover ? 2px : 6px);
+            y: root.dragging ? 0px : (root.lift ? 2px : 6px);
+            transform-scale: root.grow ? 1.1 : 1.0;
+            animate transform-scale { duration: 150ms; easing: ease-out; }
             shape: root.shape;
             size: root.tile;
-            fill: item.attention ? root.attention-color.with-alpha(0.37) : (item.focused ? #ffffff1c : (ta.has-hover || root.dragging ? #ffffff18 : #ffffff0d));
-            edge: item.attention ? root.attention-color : (root.dragging ? root.accent.with-alpha(0.8) : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a));
+            fill: item.attention ? root.attention-color.with-alpha(0.37)
+                : (root.glow || root.dragging ? #ffffff26
+                : (item.focused ? #ffffff1c
+                : (root.brighten ? #ffffff18 : #ffffff0d)));
+            edge: item.attention ? root.attention-color
+                : (root.dragging ? root.accent.with-alpha(0.8)
+                : (root.glow ? root.accent.with-alpha(0.75)
+                : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a)));
             animate y { duration: 150ms; easing: ease-out; }
 
             if item.line != "": Path {
@@ -148,19 +170,24 @@ component StartButton inherits Rectangle {
     in property <float> turn;
     in property <bool> open;
     callback clicked();
+    callback tip(string, length, length, bool);
+    in property <string> hover-effect: "lift";
+    property <bool> hot: ta.has-hover && root.hover-effect != "none";
 
     width: tile;
     height: tile + 14px;
 
     TileShape {
         x: 0;
-        // No button: lift on hover instead.
-        y: root.shape == "none" && (ta.has-hover || root.open) ? 3px : 6px;
+        y: ta.has-hover && root.hover-effect == "lift" ? 2px
+            : (root.shape == "none" && root.open ? 3px : 6px);
         animate y { duration: 150ms; easing: ease-out; }
+        transform-scale: ta.has-hover && root.hover-effect == "grow" ? 1.1 : 1.0;
+        animate transform-scale { duration: 150ms; easing: ease-out; }
         shape: root.shape;
         size: root.tile;
-        fill: root.open ? root.accent.with-alpha(0.26) : (ta.has-hover ? root.accent.with-alpha(0.18) : #161C2C);
-        edge: root.accent.with-alpha(ta.has-hover || root.open ? 1.0 : 0.55);
+        fill: root.open ? root.accent.with-alpha(0.26) : (root.hot ? root.accent.with-alpha(0.18) : #161C2C);
+        edge: root.accent.with-alpha(root.hot || root.open ? 1.0 : 0.55);
         edge-width: 1.5px;
 
         StartGlyph {
@@ -173,6 +200,9 @@ component StartButton inherits Rectangle {
         ta := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
+            changed has-hover => {
+                root.tip("Start", root.absolute-position.x + root.width / 2, root.absolute-position.y + 6px, self.has-hover);
+            }
         }
     }
 }
@@ -186,6 +216,7 @@ component TrayButton inherits Rectangle {
     in property <string> tooltip;
     callback clicked();
     callback scrolled(length);
+    callback tip(string, length, length, bool);
 
     width: 40px;
     height: 40px;
@@ -215,6 +246,9 @@ component TrayButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            root.tip(root.tooltip, root.absolute-position.x + root.width / 2, root.absolute-position.y, self.has-hover);
+        }
         scroll-event(ev) => {
             root.scrolled(ev.delta-y);
             return accept;
@@ -273,8 +307,14 @@ export component Bar inherits Window {
     callback eject-clicked();
     callback media-clicked();
     callback clock-clicked();
+    // A tooltip for something under the pointer: text, its middle and top
+    // (window coordinates), and whether the pointer is on (true) or off it.
+    callback tip(string, length, length, bool);
+    in property <string> long-date-text;
     // The pointer went onto (true) or off (false) an app's icon.
     callback app-hover(int, bool);
+    // How icons react to the pointer: lift, grow, highlight or none.
+    in property <string> hover-effect: "lift";
     // Middle of the icon last hovered, for lining up its previews.
     out property <length> hover-x;
     // Middle of the icon last clicked, for the window list.
@@ -336,7 +376,9 @@ export component Bar inherits Window {
         glyph: root.start-glyph;
         turn: root.start-turn;
         open: root.launcher-open;
+        hover-effect: root.hover-effect;
         clicked => { root.start-clicked(); }
+        tip(t, x, y, on) => { root.tip(t, x, y, on); }
     }
 
     HorizontalLayout {
@@ -354,7 +396,9 @@ export component Bar inherits Window {
             glyph: root.start-glyph;
             turn: root.start-turn;
             open: root.launcher-open;
+            hover-effect: root.hover-effect;
             clicked => { root.start-clicked(); }
+            tip(t, x, y, on) => { root.tip(t, x, y, on); }
         }
 
         for item[i] in root.apps: AppTile {
@@ -365,6 +409,7 @@ export component Bar inherits Window {
             icon-tint: root.icon-tint;
             line-color: root.line-color;
             attention-color: root.attention-color;
+            hover-effect: root.hover-effect;
             dragging: i == root.drag-from;
             drag-active: root.drag-from >= 0;
             // The dragged icon follows the mouse; the ones it passes make room.
@@ -406,7 +451,9 @@ export component Bar inherits Window {
             glyph: root.start-glyph;
             turn: root.start-turn;
             open: root.launcher-open;
+            hover-effect: root.hover-effect;
             clicked => { root.start-clicked(); }
+            tip(t, x, y, on) => { root.tip(t, x, y, on); }
         }
     }
 
@@ -502,6 +549,9 @@ export component Bar inherits Window {
                 }
                 pta := TouchArea {
                     mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.tip(root.media-artist != "" ? root.media-title + " — " + root.media-artist : root.media-title, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                    }
                     clicked => {
                         root.media-x = pill.absolute-position.x;
                         root.media-w = pill.width;
@@ -544,7 +594,13 @@ export component Bar inherits Window {
                         color: #1A1206;
                     }
                 }
-                tta := TouchArea { mouse-cursor: pointer; clicked => { root.tray-clicked(); } }
+                tta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.tray-clicked(); }
+                    changed has-hover => {
+                        root.tip("Running in the background", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                    }
+                }
             }
             Rectangle { width: 4px; }
 
@@ -552,7 +608,9 @@ export component Bar inherits Window {
                 y: (root.height - self.height) / 2;
                 // Eject
                 commands: "M12 5l7 8H5zM5 18h14";
+                tooltip: "Safely Remove Hardware";
                 clicked => { root.eject-clicked(); }
+                tip(t, x, y, on) => { root.tip(t, x, y, on); }
             }
             TrayButton {
                 y: (root.height - self.height) / 2;
@@ -561,7 +619,9 @@ export component Bar inherits Window {
                 ink: root.net-state == 2 ? #C9D1E3 : #8B94AA;
                 overlay: root.net-state == 0 ? "M4 4L20 20" : (root.net-state == 1 ? "M19 14v4M19 21h.01" : "");
                 overlay-color: root.net-state == 0 ? #FF8A73 : #FFB54D;
+                tooltip: root.net-state == 2 ? "Connected" : (root.net-state == 1 ? "No internet access" : "Not connected");
                 clicked => { root.net-clicked(); }
+                tip(t, x, y, on) => { root.tip(t, x, y, on); }
             }
             TrayButton {
                 y: (root.height - self.height) / 2;
@@ -571,7 +631,9 @@ export component Bar inherits Window {
                     : (root.volume < 0.67 ? "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9"
                     : "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9M20.5 5a9.5 9.5 0 0 1 0 14"));
                 overlay: root.muted || root.volume < 0.01 ? "M16 9.5l5 5M21 9.5l-5 5" : "";
+                tooltip: root.muted ? "Muted" : "Volume " + Math.round(root.volume * 100) + "%";
                 clicked => { root.volume-clicked(); }
+                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                 scrolled(dy) => { root.volume-scrolled(dy / 1px); }
             }
             Rectangle { width: 2px; }
@@ -606,6 +668,9 @@ export component Bar inherits Window {
                 cta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.clock-clicked(); }
+                    changed has-hover => {
+                        root.tip(root.long-date-text, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                    }
                 }
             }
         }

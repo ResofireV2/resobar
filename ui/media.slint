@@ -7,7 +7,9 @@ component MediaButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active;
     in property <color> accent;
+    in property <string> tip-text;
     callback clicked();
+    callback tip(string, length, length, bool);
 
     width: 40px;
     height: 40px;
@@ -28,6 +30,9 @@ component MediaButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            root.tip(root.tip-text, root.absolute-position.x + root.width / 2, root.absolute-position.y, self.has-hover);
+        }
     }
 }
 
@@ -71,6 +76,7 @@ export component MediaPopup inherits Window {
     callback seek(float);
     callback open-player();
     callback dismiss();
+    callback tip(string, length, length, bool);
 
     background: panel;
 
@@ -220,14 +226,18 @@ export component MediaPopup inherits Window {
                     enabled: root.can-shuffle;
                     active: root.shuffle;
                     accent: root.accent;
+                    tip-text: root.shuffle ? "Shuffle on" : "Shuffle off";
                     clicked => { root.toggle-shuffle(); }
+                    tip(t, x, y, on) => { root.tip(t, x, y, on); }
                 }
                 MediaButton {
                     y: 8px;
                     icon: "M6 5h2.5v14H6zM20 5v14L9.5 12z";
                     filled: true;
                     enabled: root.can-prev;
+                    tip-text: "Previous";
                     clicked => { root.prev(); }
+                    tip(t, x, y, on) => { root.tip(t, x, y, on); }
                 }
                 Rectangle {
                     width: 56px;
@@ -250,6 +260,9 @@ export component MediaPopup inherits Window {
                         enabled: root.can-play-pause;
                         mouse-cursor: pointer;
                         clicked => { root.play-pause(); }
+                        changed has-hover => {
+                            root.tip(root.playing ? "Pause" : "Play", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                        }
                     }
                 }
                 MediaButton {
@@ -257,7 +270,9 @@ export component MediaPopup inherits Window {
                     icon: "M15.5 5H18v14h-2.5zM4 5v14l10.5-7z";
                     filled: true;
                     enabled: root.can-next;
+                    tip-text: "Next";
                     clicked => { root.next(); }
+                    tip(t, x, y, on) => { root.tip(t, x, y, on); }
                 }
                 Rectangle {
                     y: 8px;
@@ -268,7 +283,9 @@ export component MediaPopup inherits Window {
                         enabled: root.can-repeat;
                         active: root.repeat != 0;
                         accent: root.accent;
+                        tip-text: root.repeat == 0 ? "Repeat off" : (root.repeat == 1 ? "Repeat one" : "Repeat all");
                         clicked => { root.cycle-repeat(); }
+                        tip(t, x, y, on) => { root.tip(t, x, y, on); }
                     }
                     // Repeat one track: a small "1".
                     if root.repeat == 1: Rectangle {

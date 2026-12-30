@@ -362,3 +362,6 @@ mod icon_color_tests {
         assert!(icon_color(&clear).is_none());
     }
 }
+
+/// How bar icons react to the pointer.
+pub const HOVER_EFFECTS: [&str; 4] = ["lift", "grow", "highlight", "none"];

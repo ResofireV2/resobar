@@ -83,6 +83,7 @@ export component ChoiceBox inherits Rectangle {
     in property <color> accent: #F5A524;
     in property <string> tooltip;
     callback clicked();
+    callback tip(string, length, length, bool);
     width: 48px;
     height: 48px;
     border-radius: 12px;
@@ -90,18 +91,32 @@ export component ChoiceBox inherits Rectangle {
     border-color: root.selected ? root.accent : #ffffff1a;
     background: root.selected ? root.accent.with-alpha(0.14) : (ta.has-hover ? #ffffff0d : transparent);
     @children
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            root.tip(root.tooltip, root.absolute-position.x + root.width / 2, root.absolute-position.y, self.has-hover);
+        }
+    }
 }
 
 export component SwatchDot inherits Rectangle {
     in property <color> swatch;
     in property <bool> selected;
+    in property <string> tooltip;
     callback clicked();
+    callback tip(string, length, length, bool);
     width: 28px;
     height: 28px;
     border-radius: 14px;
     background: root.swatch;
     border-width: 2px;
     border-color: root.selected ? #ffffff : #ffffff38;
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            root.tip(root.tooltip, root.absolute-position.x + root.width / 2, root.absolute-position.y, self.has-hover);
+        }
+    }
 }

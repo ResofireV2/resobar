@@ -28,7 +28,7 @@ use crate::win::{
 };
 use crate::{
     AllApps, AppItem, Appearance, Bar, IconPicker, LaunchItem, Launcher, MediaPopup, MenuItem,
-    MenuWin, PickIcon, Swatch, TrayEntry, TrayPopup, VolumePopup, WinEntry, WindowList,
+    MenuWin, PickIcon, Swatch, TipWin, TrayEntry, TrayPopup, VolumePopup, WinEntry, WindowList,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -107,6 +107,7 @@ struct App {
     media: MediaPopup,
     picker: IconPicker,
     winlist: WindowList,
+    tip: TipWin,
     own: Cell<isize>,
     launcher_hwnd: Cell<isize>,
     all_hwnd: Cell<isize>,
@@ -117,6 +118,12 @@ struct App {
     media_hwnd: Cell<isize>,
     picker_hwnd: Cell<isize>,
     winlist_hwnd: Cell<isize>,
+    tip_hwnd: Cell<isize>,
+    /// Tooltip waiting to show (after a short rest), and when one last hid:
+    /// gliding from one item to the next shows the next at once.
+    tip_timer: Timer,
+    tip_hidden_at: Cell<Option<std::time::Instant>>,
+    tip_showing: Cell<bool>,
     /// The app (bar entry key) the window list is showing, and its windows.
     winlist_for: RefCell<(String, Vec<isize>)>,
     /// Where the previews are lined up (bar coordinates).
@@ -251,6 +258,7 @@ pub fn main() {
         .unwrap_or_else(|e| fail(&format!("Couldn't create the icon picker: {e}")));
     let winlist = WindowList::new()
         .unwrap_or_else(|e| fail(&format!("Couldn't create the window list: {e}")));
+    let tip = TipWin::new().unwrap_or_else(|e| fail(&format!("Couldn't create tooltips: {e}")));
 
     let app = Rc::new(App {
         bar,
@@ -263,6 +271,7 @@ pub fn main() {
         media: media_popup,
         picker,
         winlist,
+        tip,
         own: Cell::new(0),
         launcher_hwnd: Cell::new(0),
         all_hwnd: Cell::new(0),
@@ -273,6 +282,10 @@ pub fn main() {
         media_hwnd: Cell::new(0),
         picker_hwnd: Cell::new(0),
         winlist_hwnd: Cell::new(0),
+        tip_hwnd: Cell::new(0),
+        tip_timer: Timer::default(),
+        tip_hidden_at: Cell::new(None),
+        tip_showing: Cell::new(false),
         winlist_for: RefCell::new((String::new(), Vec::new())),
         preview_anchor: Cell::new(0.0),
         thumbs: RefCell::new(Vec::new()),
@@ -335,6 +348,7 @@ pub fn main() {
         app.media.window(),
         app.picker.window(),
         app.winlist.window(),
+        app.tip.window(),
     ] {
         w.set_position(PhysicalPosition::new(-32000, -32000));
     }
@@ -350,6 +364,7 @@ pub fn main() {
     let _ = app.media.show();
     let _ = app.picker.show();
     let _ = app.winlist.show();
+    let _ = app.tip.show();
 
     hotkey::spawn_emergency_exit(|| {
         let _ = slint::invoke_from_event_loop(|| {
@@ -379,6 +394,7 @@ pub fn main() {
                     native(a.media.window())?,
                     native(a.picker.window())?,
                     native(a.winlist.window())?,
+                    native(a.tip.window())?,
                 ))
             });
             match handles.flatten() {
@@ -393,6 +409,7 @@ pub fn main() {
                     media_popup,
                     picker,
                     winlist,
+                    tip,
                 )) => {
                     started.set(true);
                     with_app(|a| {
@@ -402,6 +419,11 @@ pub fn main() {
                         a.media_hwnd.set(media_popup);
                         a.picker_hwnd.set(picker);
                         a.winlist_hwnd.set(winlist);
+                        // The tooltip stays shown, parked off screen when idle,
+                        // so showing it never steals focus.
+                        a.tip_hwnd.set(tip);
+                        popup::prepare_tip(tip, (0x2A, 0x30, 0x42));
+                        popup::place(tip, -32000, -32000, 10, 10);
                         let _ = a.winlist.hide();
                         let _ = a.picker.hide();
                         let _ = a.appearance.hide();
@@ -728,6 +750,7 @@ impl App {
         self.winlist.set_panel(panel);
         let line = line_color(cfg, accent);
         self.bar.set_line_color(line);
+        self.bar.set_hover_effect(cfg.hover_effect.clone().into());
         self.bar.set_attention_color(config::color(
             &cfg.attention,
             slint::Color::from_rgb_u8(0xFF, 0x8A, 0x4C),
@@ -883,6 +906,8 @@ impl App {
             "%-I:%M %p"
         };
         self.bar.set_time_text(now.format(fmt).to_string().into());
+        self.bar
+            .set_long_date_text(now.format("%A, %B %-d, %Y").to_string().into());
         self.bar
             .set_date_text(now.format("%a, %b %-d").to_string().into());
         self.clock_minute.set(now.timestamp() / 60);
@@ -1058,6 +1083,7 @@ impl App {
     }
 
     fn on_click(&self, i: usize) {
+        self.hide_tip();
         let (entry, cfg_entry, focus) = {
             let st = self.state.borrow();
             let Some(e) = st.entries.get(i).cloned() else {
@@ -1892,6 +1918,7 @@ impl App {
         let _ = self.tray_popup.hide();
         let _ = self.media.hide();
         let _ = self.winlist.hide();
+        self.hide_tip();
         self.thumbs.borrow_mut().clear();
         self.hover_timer.stop();
         self.leave_timer.stop();
@@ -1909,6 +1936,9 @@ impl App {
     }
 
     fn set_visible(&self, p: Popup, on: bool) {
+        if on {
+            self.hide_tip();
+        }
         let mut v = self.visible.borrow_mut();
         v.retain(|x| *x != p);
         if on {
@@ -2039,7 +2069,7 @@ impl App {
         self.fill_appearance();
         let s = popup::scale(self.own.get());
         let work = popup::work_area();
-        let (w, h) = ((560.0 * s) as i32, (600.0 * s) as i32);
+        let (w, h) = ((560.0 * s) as i32, (680.0 * s) as i32);
         let x = work.left + (work.right - work.left - w) / 2;
         let y = work.top + (work.bottom - work.top - h) / 2;
         popup::place(self.appearance_hwnd.get(), x, y, w, h);
@@ -2086,6 +2116,12 @@ impl App {
         });
         ui.set_media_player(cfg.media_player);
         ui.set_window_previews(cfg.window_previews);
+        ui.set_hover_index(
+            style::HOVER_EFFECTS
+                .iter()
+                .position(|h| *h == cfg.hover_effect)
+                .unwrap_or(0) as i32,
+        );
         ui.set_match_wallpaper(cfg.match_wallpaper);
         let swatches = |palette: &[(&str, &str)], current: &str| -> Vec<Swatch> {
             palette
@@ -2203,6 +2239,15 @@ impl App {
                 a.change(|c| {
                     c.launcher_position = if i == 1 { "center" } else { "above-start" }.into()
                 })
+            })
+        });
+        ui.on_pick_hover(|i| {
+            with_app(|a| {
+                let id = style::HOVER_EFFECTS
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or("lift");
+                a.change(|c| c.hover_effect = id.into());
             })
         });
         ui.on_toggle_previews(|| {
@@ -2332,6 +2377,7 @@ impl App {
         });
         ui.on_close_window(|| {
             with_app(|a| {
+                a.hide_tip();
                 let _ = a.appearance.hide();
             })
         });
@@ -3295,6 +3341,21 @@ impl App {
 
     /// The pointer went onto or off app `i`'s icon.
     fn on_app_hover(&self, i: i32, on: bool) {
+        // Tooltip with the app's name, unless previews will show instead.
+        if on {
+            let (name, has_windows) = match self.state.borrow().entries.get(i as usize) {
+                Some(e) => (e.name.clone(), !e.windows.is_empty()),
+                None => (String::new(), false),
+            };
+            let previews = self.state.borrow().cfg.window_previews && has_windows;
+            if previews {
+                self.hide_tip();
+            } else {
+                self.tip_hover(self.own.get(), &name, self.bar.get_hover_x(), 6.0, true);
+            }
+        } else {
+            self.hide_tip();
+        }
         if !on {
             if self.hover_tile.get() == i {
                 self.hover_tile.set(-1);
@@ -3368,6 +3429,9 @@ impl App {
     fn wire_window_list(self: &Rc<Self>) {
         self.bar
             .on_app_hover(|i, on| with_app(|a| a.on_app_hover(i, on)));
+        self.bar.on_tip(|t, x, y, on| {
+            with_app(|a| a.tip_hover(a.own.get(), &t, x, y, on));
+        });
         self.winlist.on_activate(|i| {
             with_app(|a| {
                 let h = a.winlist_for.borrow().1.get(i as usize).copied();
@@ -3409,6 +3473,18 @@ impl App {
             })
         });
         self.winlist.on_dismiss(|| with_app(|a| a.hide_popups()));
+        self.winlist.on_tip(|t, x, y, on| {
+            with_app(|a| a.tip_hover(a.winlist_hwnd.get(), &t, x, y, on));
+        });
+        self.media.on_tip(|t, x, y, on| {
+            with_app(|a| a.tip_hover(a.media_hwnd.get(), &t, x, y, on));
+        });
+        self.appearance.on_tip(|t, x, y, on| {
+            with_app(|a| a.tip_hover(a.appearance_hwnd.get(), &t, x, y, on));
+        });
+        self.volume.on_tip(|t, x, y, on| {
+            with_app(|a| a.tip_hover(a.volume_hwnd.get(), &t, x, y, on));
+        });
     }
 
     /// Shell events: an app asking for attention, or windows activating or
@@ -3509,5 +3585,68 @@ impl App {
             .cfg
             .line_tints
             .contains_key(&name.to_lowercase())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tooltips
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// The pointer went onto (`on`) or off an item in window `owner`; `x` is
+    /// its middle and `y` its top, in that window's coordinates.
+    fn tip_hover(&self, owner: isize, text: &str, x: f32, y: f32, on: bool) {
+        if !on || text.is_empty() {
+            self.hide_tip();
+            return;
+        }
+        let text = text.to_string();
+        // Gliding from one item to the next: show at once.
+        let quick = self.tip_showing.get()
+            || self
+                .tip_hidden_at
+                .get()
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        let show = move || with_app(|a| a.show_tip(owner, &text, x, y));
+        if quick {
+            self.tip_timer.stop();
+            show();
+        } else {
+            self.tip_timer
+                .start(TimerMode::SingleShot, Duration::from_millis(550), show);
+        }
+    }
+
+    fn show_tip(&self, owner: isize, text: &str, x: f32, y: f32) {
+        let h = self.tip_hwnd.get();
+        if h == 0 || owner == 0 {
+            return;
+        }
+        self.tip.set_text(text.into());
+        let s = popup::scale(owner);
+        let win = popup::window_rect(owner);
+        let mon = popup::monitor_area();
+        let w = (self.tip.get_wanted_width() * s).round() as i32;
+        let th = (self.tip.get_wanted_height() * s).round() as i32;
+        let gap = (6.0 * s) as i32;
+        let cx = win.left + (x * s) as i32;
+        let left = (cx - w / 2).min(mon.right - w - gap).max(mon.left + gap);
+        let above = win.top + (y * s) as i32 - th - gap;
+        // No room above: show it under the item instead.
+        let top = if above < mon.top {
+            win.top + (y * s) as i32 + (40.0 * s) as i32 + gap
+        } else {
+            above
+        };
+        popup::place(h, left, top, w, th);
+        self.tip_showing.set(true);
+    }
+
+    fn hide_tip(&self) {
+        self.tip_timer.stop();
+        if self.tip_showing.replace(false) {
+            self.tip_hidden_at.set(Some(std::time::Instant::now()));
+            popup::place(self.tip_hwnd.get(), -32000, -32000, 10, 10);
+        }
     }
 }

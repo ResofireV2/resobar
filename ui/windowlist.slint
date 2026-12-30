@@ -25,6 +25,7 @@ export component WindowList inherits Window {
     callback activate(int);
     callback close-one(int);
     callback dismiss();
+    callback tip(string, length, length, bool);
 
     out property <length> wanted-width: 20px + root.windows.length * 246px - 10px;
     out property <length> wanted-height: 208px;
@@ -88,6 +89,9 @@ export component WindowList inherits Window {
                 cta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.close-one(i); }
+                    changed has-hover => {
+                        root.tip("Close window", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                    }
                 }
             }
 

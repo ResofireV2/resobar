@@ -7,7 +7,7 @@ export component Appearance inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 560px;
-    height: 600px;
+    height: 680px;
     default-font-family: "Segoe UI Variable Text";
 
     in property <color> accent: #F5A524;
@@ -21,6 +21,7 @@ export component Appearance inherits Window {
     in property <[string]> shapes;
     in property <int> shape-index;
     in property <int> style-index; // 0 Color, 1 Mono, 2 Accent, 3 Line
+    in property <int> hover-index; // 0 lift, 1 grow, 2 highlight, 3 none
     in property <int> line-color-index; // 0 white, 1 accent, 2 custom, 3 app colors
 
     // Layout
@@ -45,6 +46,10 @@ export component Appearance inherits Window {
     callback pick-start(int);
     callback pick-shape(int);
     callback pick-style(int);
+    callback pick-hover(int);
+    callback tip(string, length, length, bool);
+    property <[string]> start-names: ["Spark", "Constellation", "Orbit", "Bloom", "Compass", "Bolt"];
+    property <[string]> shape-names: ["Rounded", "Circle", "Square", "Hexagon", "Leaf", "None"];
     callback pick-line-color(int); // 0 white, 1 accent, 3 app colors
     callback custom-line-color();
     callback pick-start-pos(int);
@@ -149,7 +154,9 @@ export component Appearance inherits Window {
                             for g[i] in root.start-options: ChoiceBox {
                                 selected: i == root.start-index;
                                 accent: root.accent;
+                                tooltip: root.start-names[i];
                                 clicked => { root.pick-start(i); }
+                                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                                 StartGlyph { glyph: g; size: 26px; }
                             }
                         }
@@ -164,7 +171,9 @@ export component Appearance inherits Window {
                             for s[i] in root.shapes: ChoiceBox {
                                 selected: i == root.shape-index;
                                 accent: root.accent;
+                                tooltip: root.shape-names[i];
                                 clicked => { root.pick-shape(i); }
+                                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                                 TileShape { shape: s; size: 26px; fill: root.accent; edge: transparent; edge-width: 0px; }
                                 // No button: corner brackets.
                                 if s == "none": Path {
@@ -214,10 +223,16 @@ export component Appearance inherits Window {
                                     background: @linear-gradient(135deg, #FF5C5C 0%, #F5A524 35%, #72DE90 65%, #5D86FF 100%);
                                     border-width: 2px;
                                     border-color: root.line-color-index == 3 ? #ffffff : #ffffff38;
-                                    TouchArea { mouse-cursor: pointer; clicked => { root.pick-line-color(3); } }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pick-line-color(3); }
+                                        changed has-hover => {
+                                            root.tip("App colors", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                                        }
+                                    }
                                 }
-                                SwatchDot { y: 8px; swatch: #E8ECF5; selected: root.line-color-index == 0; clicked => { root.pick-line-color(0); } }
-                                SwatchDot { y: 8px; swatch: root.accent; selected: root.line-color-index == 1; clicked => { root.pick-line-color(1); } }
+                                SwatchDot { y: 8px; swatch: #E8ECF5; tooltip: "White"; selected: root.line-color-index == 0; clicked => { root.pick-line-color(0); } tip(t, x, y, on) => { root.tip(t, x, y, on); } }
+                                SwatchDot { y: 8px; swatch: root.accent; tooltip: "Accent"; selected: root.line-color-index == 1; clicked => { root.pick-line-color(1); } tip(t, x, y, on) => { root.tip(t, x, y, on); } }
                                 IconButton {
                                     y: 2px;
                                     icon: Icons.eyedropper;
@@ -226,6 +241,24 @@ export component Appearance inherits Window {
                                     ring: root.line-color-index == 2 ? root.accent : #ffffff1f;
                                     clicked => { root.custom-line-color(); }
                                 }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Hover effect"; font-size: 13px; color: #A4ADC2; }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 12px;
+                            background: #ffffff0a;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; label: "Lift"; selected: root.hover-index == 0; accent: root.accent; clicked => { root.pick-hover(0); } }
+                                Segment { horizontal-stretch: 1; label: "Grow"; selected: root.hover-index == 1; accent: root.accent; clicked => { root.pick-hover(1); } }
+                                Segment { horizontal-stretch: 1; label: "Highlight"; selected: root.hover-index == 2; accent: root.accent; clicked => { root.pick-hover(2); } }
+                                Segment { horizontal-stretch: 1; label: "None"; selected: root.hover-index == 3; accent: root.accent; clicked => { root.pick-hover(3); } }
                             }
                         }
                     }
@@ -403,6 +436,8 @@ export component Appearance inherits Window {
                             for s[i] in root.bar-swatches: SwatchDot {
                                 swatch: s.color;
                                 selected: s.selected;
+                                tooltip: s.name;
+                                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                                 clicked => { root.pick-bar(i); }
                             }
                         }
@@ -423,6 +458,8 @@ export component Appearance inherits Window {
                             for s[i] in root.accent-swatches: SwatchDot {
                                 swatch: s.color;
                                 selected: s.selected;
+                                tooltip: s.name;
+                                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                                 clicked => { root.pick-accent(i); }
                             }
                         }
@@ -444,6 +481,8 @@ export component Appearance inherits Window {
                             for s[i] in root.attention-swatches: SwatchDot {
                                 swatch: s.color;
                                 selected: s.selected;
+                                tooltip: s.name;
+                                tip(t, x, y, on) => { root.tip(t, x, y, on); }
                                 clicked => { root.pick-attention(i); }
                             }
                         }

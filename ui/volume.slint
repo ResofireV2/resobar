@@ -14,6 +14,7 @@ export component VolumePopup inherits Window {
     in property <float> volume: 0.5;
     in property <bool> muted;
     callback set-volume(float);
+    callback tip(string, length, length, bool);
     callback toggle-mute();
     callback open-settings();
     callback dismiss();
@@ -47,7 +48,13 @@ export component VolumePopup inherits Window {
                         fill: transparent;
                         commands: root.muted ? "M4 9h4l5-4v14l-5-4H4zM16 9.5l5 5M21 9.5l-5 5" : "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9";
                     }
-                    mta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-mute(); } }
+                    mta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-mute(); }
+                        changed has-hover => {
+                            root.tip(root.muted ? "Unmute" : "Mute", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                        }
+                    }
                 }
                 Slider {
                     y: 6px;

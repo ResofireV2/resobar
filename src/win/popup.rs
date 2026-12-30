@@ -243,3 +243,38 @@ pub fn foreground_pid() -> u32 {
     }
     pid
 }
+
+/// Sets up the tooltip window: a tool window that never takes focus and
+/// lets the mouse through.
+pub fn prepare_tip(h: isize, border: (u8, u8, u8)) {
+    prepare(h, border);
+    unsafe {
+        let w = hwnd(h);
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            w,
+            GWL_EXSTYLE,
+            ex | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0 as isize,
+        );
+        let _ = SetWindowSubclass(w, Some(tip_proc), 3, 0);
+    }
+}
+
+unsafe extern "system" fn tip_proc(
+    h: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    const WM_NCHITTEST: u32 = 0x0084;
+    const HTTRANSPARENT: isize = -1;
+    const WM_MOUSEACTIVATE: u32 = 0x0021;
+    const MA_NOACTIVATE: isize = 3;
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
+        _ => unsafe { DefSubclassProc(h, msg, wparam, lparam) },
+    }
+}
