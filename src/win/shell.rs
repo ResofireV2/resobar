@@ -63,6 +63,13 @@ pub fn listen_shell(on_event: fn(u32, isize)) {
     }
 }
 
+/// Called when Windows says the wallpaper changed.
+static ON_WALLPAPER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn on_wallpaper_change(f: fn()) {
+    let _ = ON_WALLPAPER.set(f);
+}
+
 static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -429,6 +436,14 @@ unsafe extern "system" fn subclass_proc(
             f((wparam.0 & 0xFFFF) as u32, lparam.0);
         }
         return LRESULT(0);
+    }
+    // Windows tells every window when the wallpaper changes.
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SPI_SETDESKWALLPAPER: usize = 0x0014;
+    if msg == WM_SETTINGCHANGE && wparam.0 == SPI_SETDESKWALLPAPER {
+        if let Some(f) = ON_WALLPAPER.get() {
+            f();
+        }
     }
     // Clicking the bar never takes focus from the app (or popup) you're in.
     if msg == WM_MOUSEACTIVATE {

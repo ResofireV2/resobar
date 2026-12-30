@@ -167,7 +167,15 @@ struct App {
     size_settle: Timer,
     /// Colors taken from the wallpaper (bar, accent), once worked out.
     wall_colors: Cell<Option<(slint::Color, slint::Color)>>,
-    wall_stamp: RefCell<Option<(std::path::PathBuf, std::time::SystemTime)>>,
+    /// Debounces wallpaper change notices into one check.
+    wall_check: Timer,
+    wall_stamp: RefCell<
+        Option<(
+            std::path::PathBuf,
+            std::time::SystemTime,
+            Option<std::time::SystemTime>,
+        )>,
+    >,
     visible: RefCell<Vec<Popup>>,
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
@@ -310,6 +318,7 @@ pub fn main() {
         last_tone: Cell::new(None),
         size_settle: Timer::default(),
         wall_colors: Cell::new(None),
+        wall_check: Timer::default(),
         wall_stamp: RefCell::new(None),
         visible: RefCell::new(Vec::new()),
         state: RefCell::new(BarState {
@@ -630,11 +639,21 @@ impl App {
             }
         }
 
-        let wall = Timer::default();
-        wall.start(TimerMode::Repeated, Duration::from_secs(30), || {
-            with_app(|a| a.check_wallpaper())
-        });
-        timers.push(wall);
+        // Wallpaper: Windows announces changes, and Resobar also hears when
+        // Windows rewrites its copy of the wallpaper (slideshows, Spotlight).
+        // Nothing checks on a timer.
+        fn wallpaper_changed() {
+            // Give Windows a moment to finish writing the new image; a burst
+            // of notices becomes one check.
+            with_app(|a| {
+                a.wall_check
+                    .start(TimerMode::SingleShot, Duration::from_millis(600), || {
+                        with_app(|a| a.check_wallpaper())
+                    });
+            });
+        }
+        shell::on_wallpaper_change(wallpaper_changed);
+        wallpaper::watch(wallpaper_changed);
         self.check_wallpaper();
 
         *self.timers.borrow_mut() = timers;

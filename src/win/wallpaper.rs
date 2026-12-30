@@ -31,11 +31,17 @@ pub fn path() -> Option<PathBuf> {
     transcoded.is_file().then_some(transcoded)
 }
 
-/// Something that changes whenever the wallpaper does (path + modified time).
-pub fn stamp() -> Option<(PathBuf, SystemTime)> {
+/// Something that changes whenever the wallpaper does: the image's path and
+/// modified time, plus the modified time of Windows' own copy of the current
+/// wallpaper, which is rewritten on every change (even when the path isn't).
+pub fn stamp() -> Option<(PathBuf, SystemTime, Option<SystemTime>)> {
     let p = path()?;
     let t = std::fs::metadata(&p).ok()?.modified().ok()?;
-    Some((p, t))
+    let copy = std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"))
+        .and_then(|c| std::fs::metadata(c).ok())
+        .and_then(|m| m.modified().ok());
+    Some((p, t, copy))
 }
 
 /// Small RGB thumbnail of the wallpaper. Slow-ish: call from a worker thread.
@@ -48,4 +54,44 @@ pub fn thumbnail() -> Option<Vec<u8>> {
         .decode()
         .ok()?;
     Some(img.thumbnail(96, 54).to_rgb8().into_raw())
+}
+
+/// Calls `on_change` (on the UI thread) whenever Windows rewrites its copy of
+/// the current wallpaper, which it does on every change, slideshows and
+/// Spotlight included. A background thread sleeps until Windows reports a
+/// change in that folder, so this costs nothing while nothing changes.
+pub fn watch(on_change: fn()) {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::{
+        FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_LAST_WRITE,
+    };
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+
+    let Some(dir) = std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Themes"))
+        .filter(|d| d.is_dir())
+    else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("resobar-wallpaper".into())
+        .spawn(move || unsafe {
+            let Ok(handle) = FindFirstChangeNotificationW(
+                &HSTRING::from(dir.as_os_str()),
+                false,
+                FILE_NOTIFY_CHANGE_LAST_WRITE,
+            ) else {
+                return;
+            };
+            loop {
+                if WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0 {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(on_change);
+                if FindNextChangeNotification(handle).is_err() {
+                    return;
+                }
+            }
+        });
 }
