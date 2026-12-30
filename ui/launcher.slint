@@ -1,12 +1,33 @@
 import { LaunchItem, AppIcon, SearchBox, IconButton, Icons } from "common.slint";
 
+// An invisible strip along an edge or corner that resizes the launcher.
+component Grip inherits TouchArea {
+    in property <string> edge; // n, s, e, w, ne, nw, se, sw
+    callback begin(string);
+    callback drag();
+    callback finish();
+    mouse-cursor: root.edge == "n" || root.edge == "s" ? ns-resize
+        : (root.edge == "e" || root.edge == "w" ? ew-resize
+        : (root.edge == "nw" || root.edge == "se" ? nwse-resize : nesw-resize));
+    moved => {
+        if (self.pressed) { root.drag(); }
+    }
+    pointer-event(ev) => {
+        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin(root.edge); }
+        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) { root.finish(); }
+    }
+}
+
 // The Start launcher: search on top, pinned apps (or search results) below.
 export component Launcher inherits Window {
     title: "Resobar Launcher";
     no-frame: true;
     always-on-top: true;
-    width: 520px;
-    height: 540px;
+    // Resizable: today's size is the smallest. Resobar sets the actual size.
+    min-width: 520px;
+    min-height: 540px;
+    preferred-width: 520px;
+    preferred-height: 540px;
     default-font-family: "Segoe UI Variable Text";
 
     in property <color> accent: #F5A524;
@@ -30,11 +51,17 @@ export component Launcher inherits Window {
     callback dismiss();
     callback show-all();
     callback open-settings();
+    // Resizing by an edge or corner (see Grip).
+    callback resize-begin(string);
+    callback resize-drag();
+    callback resize-end();
 
     public function focus-search() { search.focus-input(); }
 
     property <bool> searching: query != "";
-    property <length> cell-w: (self.width - 36px) / 4;
+    // As many columns as fit, never fewer than four.
+    property <int> columns: Math.max(4, Math.floor((self.width - 36px) / 121px));
+    property <length> cell-w: (self.width - 36px) / root.columns;
     property <length> cell-h: 104px;
 
     // Reordering pinned apps by dragging.
@@ -42,8 +69,8 @@ export component Launcher inherits Window {
     property <length> drag-dx;
     property <length> drag-dy;
     property <int> drag-to: root.drag-from < 0 ? -1 : Math.clamp(
-        Math.clamp(Math.round((Math.floor(root.drag-from / 4) * root.cell-h + root.drag-dy) / root.cell-h), 0, Math.ceil(root.pinned.length / 4) - 1) * 4
-        + Math.clamp(Math.round((Math.mod(root.drag-from, 4) * root.cell-w + root.drag-dx) / root.cell-w), 0, 3),
+        Math.clamp(Math.round((Math.floor(root.drag-from / root.columns) * root.cell-h + root.drag-dy) / root.cell-h), 0, Math.ceil(root.pinned.length / root.columns) - 1) * root.columns
+        + Math.clamp(Math.round((Math.mod(root.drag-from, root.columns) * root.cell-w + root.drag-dx) / root.cell-w), 0, root.columns - 1),
         0, root.pinned.length - 1);
 
     background: panel;
@@ -84,7 +111,7 @@ export component Launcher inherits Window {
                         vertical-stretch: 1;
                         // Dragging is for moving apps; the wheel still scrolls.
                         interactive: false;
-                        content-height: Math.ceil(root.pinned.length / 4) * root.cell-h;
+                        content-height: Math.ceil(root.pinned.length / root.columns) * root.cell-h;
                         for item[i] in root.pinned: cell := Rectangle {
                             // Where this app sits right now: the dragged one follows
                             // the mouse, the ones it passes shift over by one.
@@ -96,8 +123,8 @@ export component Launcher inherits Window {
                             property <length> press-y;
                             property <bool> moved-far;
 
-                            x: Math.mod(self.slot, 4) * root.cell-w + (self.dragging ? root.drag-dx : 0px);
-                            y: Math.floor(self.slot / 4) * root.cell-h + (self.dragging ? root.drag-dy : 0px);
+                            x: Math.mod(self.slot, root.columns) * root.cell-w + (self.dragging ? root.drag-dx : 0px);
+                            y: Math.floor(self.slot / root.columns) * root.cell-h + (self.dragging ? root.drag-dy : 0px);
                             animate x, y { duration: root.drag-from >= 0 && !self.dragging ? 160ms : 0ms; easing: ease-out; }
                             z: self.dragging ? 10 : 0;
                             width: root.cell-w - 4px;
@@ -233,4 +260,14 @@ export component Launcher inherits Window {
             }
         }
     }
+
+    // Resize handles, on top of everything else.
+    Grip { x: 10px; y: 0; width: parent.width - 20px; height: 6px; edge: "n"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: 10px; y: parent.height - 6px; width: parent.width - 20px; height: 6px; edge: "s"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: 0; y: 10px; width: 6px; height: parent.height - 20px; edge: "w"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: parent.width - 6px; y: 10px; width: 6px; height: parent.height - 20px; edge: "e"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: 0; y: 0; width: 10px; height: 10px; edge: "nw"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: parent.width - 10px; y: 0; width: 10px; height: 10px; edge: "ne"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: 0; y: parent.height - 10px; width: 10px; height: 10px; edge: "sw"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
+    Grip { x: parent.width - 10px; y: parent.height - 10px; width: 10px; height: 10px; edge: "se"; begin(e) => { root.resize-begin(e); } drag => { root.resize-drag(); } finish => { root.resize-end(); } }
 }

@@ -124,6 +124,9 @@ struct App {
     tip_timer: Timer,
     tip_hidden_at: Cell<Option<std::time::Instant>>,
     tip_showing: Cell<bool>,
+    /// Resizing the launcher: which edge, and where the pointer and window
+    /// were when it started.
+    launcher_resize: RefCell<Option<ResizeStart>>,
     /// The app (bar entry key) the window list is showing, and its windows.
     winlist_for: RefCell<(String, Vec<isize>)>,
     /// Where the previews are lined up (bar coordinates).
@@ -294,6 +297,7 @@ pub fn main() {
         tip_timer: Timer::default(),
         tip_hidden_at: Cell::new(None),
         tip_showing: Cell::new(false),
+        launcher_resize: RefCell::new(None),
         winlist_for: RefCell::new((String::new(), Vec::new())),
         preview_anchor: Cell::new(0.0),
         thumbs: RefCell::new(Vec::new()),
@@ -902,6 +906,7 @@ impl App {
         self.wire_tray();
         self.wire_media();
         self.wire_picker();
+        self.wire_launcher_resize();
 
         // Menu
         self.menu.on_chosen(|id| {
@@ -1261,6 +1266,7 @@ impl App {
         const DIAG: i32 = 14;
         const EXIT: i32 = 12;
         const AUTOSTART: i32 = 16;
+        const RESET_LAUNCHER: i32 = 17;
         let items = vec![
             item(APPEARANCE, "Appearance…"),
             MenuItem {
@@ -1268,6 +1274,7 @@ impl App {
                 label: "Start with Windows".into(),
                 kind: if autostart::is_on() { "on" } else { "off" }.into(),
             },
+            item(RESET_LAUNCHER, "Reset launcher size"),
             item(OPEN_CONFIG, "Open config file"),
             item(RELOAD, "Reload config"),
             item(REIMPORT, "Re-import Windows taskbar and Start pins"),
@@ -1278,6 +1285,11 @@ impl App {
         self.show_menu(items, None, |id| {
             with_app(|a| match id {
                 AUTOSTART => autostart::set(!autostart::is_on()),
+                RESET_LAUNCHER => {
+                    let mut st = a.state.borrow_mut();
+                    st.cfg.launcher_size = None;
+                    st.cfg.save();
+                }
                 APPEARANCE => a.open_appearance(),
                 OPEN_CONFIG => open_config_file(),
                 RELOAD => {
@@ -1746,7 +1758,7 @@ impl App {
 
         let s = popup::scale(self.own.get());
         let bar = popup::window_rect(self.own.get());
-        let (w, h) = ((520.0 * s) as i32, (540.0 * s) as i32);
+        let (w, h) = self.launcher_size_px(s);
         let mon = popup::monitor_area();
         let (x, y) = if self.state.borrow().cfg.launcher_position == "center" {
             let work = popup::work_area();
@@ -3688,5 +3700,92 @@ impl App {
             self.tip_hidden_at.set(Some(std::time::Instant::now()));
             popup::place(self.tip_hwnd.get(), -32000, -32000, 10, 10);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resizing the launcher
+// ---------------------------------------------------------------------------
+
+/// A launcher resize in progress: edge, pointer and window at the start.
+type ResizeStart = (String, (i32, i32), windows::Win32::Foundation::RECT);
+
+/// The launcher's smallest size (logical pixels).
+const LAUNCHER_MIN: (f32, f32) = (520.0, 540.0);
+
+impl App {
+    /// The launcher's size in physical pixels: the saved one, kept between
+    /// the smallest size and what fits on screen.
+    fn launcher_size_px(&self, s: f32) -> (i32, i32) {
+        let [w, h] = self
+            .state
+            .borrow()
+            .cfg
+            .launcher_size
+            .unwrap_or([LAUNCHER_MIN.0, LAUNCHER_MIN.1]);
+        let work = popup::work_area();
+        let max_w = (work.right - work.left) - (24.0 * s) as i32;
+        let max_h = (work.bottom - work.top) - (24.0 * s) as i32;
+        let w = ((w.max(LAUNCHER_MIN.0) * s) as i32).min(max_w);
+        let h = ((h.max(LAUNCHER_MIN.1) * s) as i32).min(max_h);
+        (w, h)
+    }
+
+    fn resize_launcher_begin(&self, edge: &str) {
+        let start = popup::window_rect(self.launcher_hwnd.get());
+        *self.launcher_resize.borrow_mut() = Some((edge.to_string(), popup::cursor(), start));
+    }
+
+    /// Follows the pointer while an edge or corner is dragged.
+    fn resize_launcher_drag(&self) {
+        let Some((edge, (cx0, cy0), r0)) = self.launcher_resize.borrow().clone() else {
+            return;
+        };
+        let (cx, cy) = popup::cursor();
+        let (dx, dy) = (cx - cx0, cy - cy0);
+        let s = popup::scale(self.launcher_hwnd.get());
+        let work = popup::work_area();
+        let (min_w, min_h) = ((LAUNCHER_MIN.0 * s) as i32, (LAUNCHER_MIN.1 * s) as i32);
+        let (mut l, mut t, mut r, mut b) = (r0.left, r0.top, r0.right, r0.bottom);
+        // Move the dragged sides, keeping the size within limits and the
+        // window on screen.
+        if edge.contains('w') {
+            l = (r0.left + dx).clamp(work.left, r - min_w);
+        }
+        if edge.contains('e') {
+            r = (r0.right + dx).clamp(l + min_w, work.right);
+        }
+        if edge.contains('n') {
+            t = (r0.top + dy).clamp(work.top, b - min_h);
+        }
+        if edge.contains('s') {
+            b = (r0.bottom + dy).clamp(t + min_h, work.bottom);
+        }
+        popup::place(self.launcher_hwnd.get(), l, t, r - l, b - t);
+    }
+
+    /// Remembers the new size for next time.
+    fn resize_launcher_end(&self) {
+        if self.launcher_resize.borrow_mut().take().is_none() {
+            return;
+        }
+        let r = popup::window_rect(self.launcher_hwnd.get());
+        let s = popup::scale(self.launcher_hwnd.get());
+        let size = [
+            ((r.right - r.left) as f32 / s).round(),
+            ((r.bottom - r.top) as f32 / s).round(),
+        ];
+        let mut st = self.state.borrow_mut();
+        st.cfg.launcher_size = Some(size);
+        st.cfg.save();
+    }
+
+    fn wire_launcher_resize(self: &Rc<Self>) {
+        self.launcher
+            .on_resize_begin(|e| with_app(|a| a.resize_launcher_begin(&e)));
+        self.launcher
+            .on_resize_drag(|| with_app(|a| a.resize_launcher_drag()));
+        self.launcher
+            .on_resize_end(|| with_app(|a| a.resize_launcher_end()));
     }
 }

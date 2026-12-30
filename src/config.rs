@@ -37,6 +37,9 @@ pub struct Config {
     pub start_position: String,
     /// Pinned icons: center or left.
     pub icon_align: String,
+    /// The launcher's size if you've resized it (logical pixels: width, height).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_size: Option<[f32; 2]>,
     /// Where the launcher opens: above-start or center (middle of the screen).
     pub launcher_position: String,
     /// Highlight for apps asking for attention (hex color).
@@ -104,6 +107,7 @@ impl Default for Config {
             start_position: "far-left".into(),
             icon_align: "center".into(),
             launcher_position: "above-start".into(),
+            launcher_size: None,
             attention: "#FF8A4C".into(),
             hover_effect: "lift".into(),
             window_previews: true,
