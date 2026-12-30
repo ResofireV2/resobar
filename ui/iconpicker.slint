@@ -3,6 +3,10 @@ import { SearchBox, IconButton } from "common.slint";
 export struct PickIcon {
     name: string,
     path: string,
+    // Online results: the icon as published, and "name · set · license".
+    svg: image,
+    has-svg: bool,
+    label: string,
 }
 
 // Choose a line icon for one app: search, then click an icon.
@@ -22,12 +26,17 @@ export component IconPicker inherits Window {
     in property <string> current;
     in property <[PickIcon]> icons;
     in-out property <string> query;
+    // Searching Iconify instead of the built-in icons.
+    in property <bool> online;
+    // "Searching…", "No icons found" and the like; "" when there are results.
+    in property <string> status;
 
     callback query-edited(string);
     callback pick(string);
     callback use-auto();
     callback use-own();
     callback close-window();
+    callback toggle-online();
 
     public function focus-search() { search.focus-input(); }
 
@@ -60,18 +69,43 @@ export component IconPicker inherits Window {
                 IconButton {
                     icon: "M6 6L18 18M18 6L6 18";
                     ring: transparent;
+                    tip: "Close";
+                    tip-side: "right";
                     clicked => { root.close-window(); }
                 }
             }
 
-            search := SearchBox {
-                accent: root.accent;
-                placeholder: "Search icons";
-                text <=> root.query;
-                edited(t) => { root.query-edited(t); }
+            HorizontalLayout {
+                spacing: 10px;
+                search := SearchBox {
+                    accent: root.accent;
+                    placeholder: root.online ? "Search Iconify" : "Search icons";
+                    text <=> root.query;
+                    edited(t) => { root.query-edited(t); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18";
+                        ink: root.online ? root.accent : #E8ECF5;
+                        ring: root.online ? root.accent.with-alpha(0.7) : #ffffff1f;
+                        hover: root.online ? root.accent.with-alpha(0.12) : #ffffff14;
+                        tip: root.online ? "Search built-in icons" : "Search online icons (Iconify)";
+                        tip-side: "right";
+                        clicked => { root.toggle-online(); search.focus-input(); }
+                    }
+                }
             }
 
-            Flickable {
+            if root.status != "": Text {
+                vertical-stretch: 1;
+                text: root.status;
+                font-size: 14px;
+                color: #A4ADC2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.status == "": Flickable {
                 vertical-stretch: 1;
                 content-height: Math.ceil(root.icons.length / root.columns) * root.cell;
                 for icon[i] in root.icons: Rectangle {
@@ -83,7 +117,13 @@ export component IconPicker inherits Window {
                     background: icon.name == root.current ? root.accent.with-alpha(0.18) : (ita.has-hover ? #ffffff12 : #ffffff06);
                     border-width: icon.name == root.current ? 1px : 0px;
                     border-color: root.accent.with-alpha(0.7);
-                    Path {
+                    if icon.has-svg: Image {
+                        width: 28px;
+                        height: 28px;
+                        source: icon.svg;
+                        image-fit: contain;
+                    }
+                    if !icon.has-svg: Path {
                         width: 28px;
                         height: 28px;
                         viewbox-width: 24;
@@ -99,7 +139,7 @@ export component IconPicker inherits Window {
                         mouse-cursor: pointer;
                         clicked => { root.pick(icon.name); }
                         changed has-hover => {
-                            if (self.has-hover) { root.hovered = icon.name; }
+                            if (self.has-hover) { root.hovered = icon.label != "" ? icon.label : icon.name; }
                         }
                     }
                 }

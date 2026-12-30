@@ -7,6 +7,9 @@ export struct AppItem {
     has-icon: bool,
     // Line icon path data (24×24); drawn instead of `icon` when set.
     line: string,
+    // An online icon you picked, drawn as published.
+    svg: image,
+    has-svg: bool,
     // The app is asking for attention (flashing in Windows' taskbar).
     attention: bool,
     // Its own line icon color (app color or one you picked).
@@ -100,14 +103,20 @@ component AppTile inherits Rectangle {
                 stroke-line-cap: round;
                 stroke-line-join: round;
             }
-            if item.line == "" && item.has-icon: Image {
+            if item.has-svg: Image {
+                source: item.svg;
+                width: root.tile * (root.bare ? 0.74 : 0.56);
+                height: root.tile * (root.bare ? 0.74 : 0.56);
+                image-fit: contain;
+            }
+            if item.line == "" && !item.has-svg && item.has-icon: Image {
                 source: item.icon;
                 width: root.tile * (root.bare ? 0.9 : 0.7);
                 height: root.tile * (root.bare ? 0.9 : 0.7);
                 image-fit: contain;
                 colorize: item.has-tint ? item.tint : root.icon-tint;
             }
-            if item.line == "" && !item.has-icon: Text {
+            if item.line == "" && !item.has-svg && !item.has-icon: Text {
                 text: item.letter;
                 font-size: root.tile * 0.4;
                 font-weight: 700;

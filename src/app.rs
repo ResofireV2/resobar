@@ -143,6 +143,14 @@ struct App {
     app_colors: RefCell<HashMap<String, Option<slint::Color>>>,
     /// The app (name, program) the icon picker is choosing for.
     picker_for: RefCell<Option<(String, String)>>,
+    /// The picker is searching Iconify.
+    picker_online: Cell<bool>,
+    /// Counts online searches, so a slow answer to an old one is ignored.
+    online_gen: Cell<u64>,
+    /// The last online results' SVGs, by id, kept until one is picked.
+    online_found: RefCell<HashMap<String, String>>,
+    /// Waits for a pause in typing before searching online.
+    online_wait: Timer,
     /// Icon style + line color last applied, to know when to redraw icons.
     last_look: RefCell<String>,
     /// Commands for the media thread, once it's running.
@@ -307,6 +315,10 @@ pub fn main() {
         attention: RefCell::new(Default::default()),
         app_colors: RefCell::new(HashMap::new()),
         picker_for: RefCell::new(None),
+        picker_online: Cell::new(false),
+        online_gen: Cell::new(0),
+        online_found: RefCell::new(HashMap::new()),
+        online_wait: Timer::default(),
         last_look: RefCell::new(String::new()),
         media_tx: RefCell::new(None),
         media_now: RefCell::new(None),
@@ -1083,7 +1095,14 @@ impl App {
             };
             let own_icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
             let line_tint = self.line_tint(&st.cfg, &e.name, own_icon.as_ref());
+            let svg = online_icon(
+                &st.cfg,
+                &e.name,
+                line_tint.unwrap_or(self.bar.get_line_color()),
+            );
             items.push(AppItem {
+                has_svg: svg.is_some(),
+                svg: svg.unwrap_or_default(),
                 attention,
                 has_line_tint: line_tint.is_some(),
                 line_tint: line_tint.unwrap_or_default(),
@@ -1516,7 +1535,14 @@ impl App {
             _ => c.image.clone(),
         };
         let line_tint = self.line_tint(&self.state.borrow().cfg, &c.name, c.image.as_ref());
+        let svg = online_icon(
+            &self.state.borrow().cfg,
+            &c.name,
+            line_tint.unwrap_or(self.bar.get_line_color()),
+        );
         LaunchItem {
+            has_svg: svg.is_some(),
+            svg: svg.unwrap_or_default(),
             has_line_tint: line_tint.is_some(),
             line_tint: line_tint.unwrap_or_default(),
             line: line_icon(
@@ -3204,6 +3230,15 @@ fn line_icon(cfg: &Config, name: &str, exe: &str) -> &'static str {
     icon.and_then(crate::lineicons::path).unwrap_or("")
 }
 
+/// The online icon picked for an app, drawn as published, if Line style is on.
+fn online_icon(cfg: &Config, name: &str, color: slint::Color) -> Option<Image> {
+    if cfg.icon_style != "line" {
+        return None;
+    }
+    let id = cfg.line_icons.get(&name.to_lowercase())?;
+    crate::iconify::image(id, color)
+}
+
 fn line_color(cfg: &Config, accent: slint::Color) -> slint::Color {
     match cfg.line_color.as_str() {
         // "app": each icon gets its own color; this is for icons without one.
@@ -3233,6 +3268,10 @@ impl App {
         p.set_app_name(name.into());
         p.set_current(current.into());
         p.set_query("".into());
+        // Opens on the built-in icons, or online if that's where the current pick came from.
+        let online = crate::iconify::is_online(&p.get_current());
+        self.picker_online.set(online);
+        p.set_online(online);
         self.fill_picker("");
         let s = popup::scale(self.own.get());
         let work = popup::work_area();
@@ -3247,6 +3286,12 @@ impl App {
     }
 
     fn fill_picker(&self, query: &str) {
+        if self.picker_online.get() {
+            self.search_online(query);
+            return;
+        }
+        self.online_wait.stop();
+        self.picker.set_status("".into());
         // With no search, start with the brand logos: they're what apps want most.
         let icons: Vec<PickIcon> = if query.trim().is_empty() {
             crate::lineicons::brands()
@@ -3257,9 +3302,123 @@ impl App {
         .map(|i| PickIcon {
             name: i.name.into(),
             path: i.path.into(),
+            ..Default::default()
         })
         .collect();
         self.picker.set_icons(ModelRc::new(VecModel::from(icons)));
+    }
+
+    /// Searches Iconify once typing pauses. The current pick (if online) shows
+    /// while the box is empty.
+    fn search_online(&self, query: &str) {
+        let gen = self.online_gen.get() + 1;
+        self.online_gen.set(gen);
+        self.online_wait.stop();
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            self.picker.set_status("".into());
+            let current = self.picker.get_current().to_string();
+            let color = self.picker.get_line_color();
+            let icons: Vec<PickIcon> = crate::iconify::image(&current, color)
+                .map(|svg| PickIcon {
+                    name: current.clone().into(),
+                    label: current.trim_start_matches("iconify:").into(),
+                    has_svg: true,
+                    svg,
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            self.picker.set_icons(ModelRc::new(VecModel::from(icons)));
+            return;
+        }
+        self.online_wait.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(450),
+            move || {
+                with_app(|a| {
+                    if a.online_gen.get() != gen {
+                        return;
+                    }
+                    a.picker.set_status("Searching…".into());
+                    let q = query.clone();
+                    std::thread::spawn(move || {
+                        let found = crate::iconify::search(&q);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_app(|a| a.show_online(gen, found));
+                        });
+                    });
+                })
+            },
+        );
+    }
+
+    fn show_online(&self, gen: u64, found: Option<Vec<crate::iconify::Found>>) {
+        if gen != self.online_gen.get() || !self.picker_online.get() {
+            return;
+        }
+        let Some(found) = found else {
+            self.picker.set_status("Couldn't reach Iconify".into());
+            return;
+        };
+        let color = self.picker.get_line_color();
+        let mut svgs = self.online_found.borrow_mut();
+        svgs.clear();
+        let icons: Vec<PickIcon> = found
+            .into_iter()
+            .filter_map(|f| {
+                let svg = crate::iconify::preview(&f.svg, color)?;
+                let short = f.id.trim_start_matches("iconify:").to_string();
+                let label = [short.as_str(), f.set.as_str(), f.license.as_str()]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                svgs.insert(f.id.clone(), f.svg);
+                Some(PickIcon {
+                    name: f.id.into(),
+                    label: label.into(),
+                    has_svg: true,
+                    svg,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        self.picker.set_status(
+            if icons.is_empty() {
+                "No icons found"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        self.picker.set_icons(ModelRc::new(VecModel::from(icons)));
+    }
+
+    /// Drops the picker's online results (and any search still running).
+    fn forget_online(&self) {
+        self.online_wait.stop();
+        self.online_gen.set(self.online_gen.get() + 1);
+        self.online_found.borrow_mut().clear();
+    }
+
+    /// Picking an online icon keeps its SVG on disk first.
+    fn pick_icon(&self, id: &str) {
+        if crate::iconify::is_online(id) {
+            let svg = self.online_found.borrow().get(id).cloned();
+            match svg {
+                Some(svg) => {
+                    if !crate::iconify::save(id, &svg) {
+                        return;
+                    }
+                }
+                // Already saved (the current pick, shown with an empty search).
+                None if crate::iconify::image(id, self.picker.get_line_color()).is_some() => {}
+                None => return,
+            }
+        }
+        self.set_line_icon(id);
     }
 
     /// Saves the choice for the app being picked for ("" = automatic).
@@ -3283,6 +3442,7 @@ impl App {
             st.signature.clear();
         }
         let _ = self.picker.hide();
+        self.forget_online();
         self.apply_style();
         self.refresh();
         self.fill_appearance();
@@ -3291,12 +3451,23 @@ impl App {
     fn wire_picker(self: &Rc<Self>) {
         let p = &self.picker;
         p.on_query_edited(|q| with_app(|a| a.fill_picker(&q)));
-        p.on_pick(|name| with_app(|a| a.set_line_icon(&name)));
+        p.on_pick(|name| with_app(|a| a.pick_icon(&name)));
+        p.on_toggle_online(|| {
+            with_app(|a| {
+                let online = !a.picker_online.get();
+                a.picker_online.set(online);
+                a.picker.set_online(online);
+                a.online_gen.set(a.online_gen.get() + 1);
+                let q = a.picker.get_query().to_string();
+                a.fill_picker(&q);
+            })
+        });
         p.on_use_auto(|| with_app(|a| a.set_line_icon("")));
         p.on_use_own(|| with_app(|a| a.set_line_icon("none")));
         p.on_close_window(|| {
             with_app(|a| {
                 let _ = a.picker.hide();
+                a.forget_online();
             })
         });
     }
