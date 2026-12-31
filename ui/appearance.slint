@@ -1,6 +1,42 @@
 import { Glyph, StartGlyph, TileShape, Swatch, IconButton, Icons } from "common.slint";
 import { Slider, Segment, ChoiceBox, SwatchDot } from "controls.slint";
 
+// An on/off row with a switch.
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <color> accent;
+    callback toggled();
+    height: 52px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.on ? root.accent.with-alpha(0.55) : #ffffff1a;
+    background: root.on ? root.accent.with-alpha(0.08) : #ffffff06;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Text { text: root.label; font-size: 14px; font-weight: 600; color: #E8ECF5; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 24px;
+            border-radius: 12px;
+            background: root.on ? root.accent : #ffffff2e;
+            Rectangle {
+                x: root.on ? parent.width - self.width - 3px : 3px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: #ffffff;
+                animate x { duration: 150ms; }
+            }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
 // Appearance settings. Every change applies to the bar right away.
 export component Appearance inherits Window {
     title: "Resobar Appearance";
@@ -12,7 +48,16 @@ export component Appearance inherits Window {
 
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
-    in property <int> tab; // 0 = Icons, 1 = Colors, 2 = Layout
+    in property <int> tab; // 0 = Icons, 1 = Colors, 2 = Layout, 3 = Bar
+    // Bar tab
+    in property <int> bar-style-index; // 0 full-width bar, 1 floating dock
+    in property <int> blur-index; // 0 off, 1 light, 2 strong
+    in property <bool> auto-hide;
+    in property <bool> magnify;
+    callback pick-bar-style(int);
+    callback pick-blur(int);
+    callback toggle-auto-hide();
+    callback toggle-magnify();
 
     // Icons
     in property <float> icon-size: 46;
@@ -118,6 +163,7 @@ export component Appearance inherits Window {
                     spacing: 4px;
                     Segment { horizontal-stretch: 1; label: "Icons"; selected: root.tab == 0; accent: root.accent; clicked => { root.pick-tab(0); } }
                     Segment { horizontal-stretch: 1; label: "Layout"; selected: root.tab == 2; accent: root.accent; clicked => { root.pick-tab(2); } }
+                    Segment { horizontal-stretch: 1; label: "Bar"; selected: root.tab == 3; accent: root.accent; clicked => { root.pick-tab(3); } }
                     Segment { horizontal-stretch: 1; label: "Colors"; selected: root.tab == 1; accent: root.accent; clicked => { root.pick-tab(1); } }
                 }
             }
@@ -379,6 +425,48 @@ export component Appearance inherits Window {
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { root.toggle-media(); } }
                     }
+                }
+
+                // ---- Bar tab
+                if root.tab == 3: VerticalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Style"; font-size: 13px; color: #A4ADC2; }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 12px;
+                            background: #ffffff0a;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; label: "Full-width bar"; selected: root.bar-style-index == 0; accent: root.accent; clicked => { root.pick-bar-style(0); } }
+                                Segment { horizontal-stretch: 1; label: "Floating dock"; selected: root.bar-style-index == 1; accent: root.accent; clicked => { root.pick-bar-style(1); } }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Blur"; font-size: 13px; color: #A4ADC2; }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 12px;
+                            background: #ffffff0a;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; label: "Off"; selected: root.blur-index == 0; accent: root.accent; clicked => { root.pick-blur(0); } }
+                                Segment { horizontal-stretch: 1; label: "Light"; selected: root.blur-index == 1; accent: root.accent; clicked => { root.pick-blur(1); } }
+                                Segment { horizontal-stretch: 1; label: "Strong"; selected: root.blur-index == 2; accent: root.accent; clicked => { root.pick-blur(2); } }
+                            }
+                        }
+                    }
+
+                    ToggleRow { label: "Auto-hide"; on: root.auto-hide; accent: root.accent; toggled => { root.toggle-auto-hide(); } }
+                    ToggleRow { label: "Magnify on hover"; on: root.magnify; accent: root.accent; toggled => { root.toggle-magnify(); } }
                 }
 
                 // ---- Colors tab

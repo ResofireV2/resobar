@@ -49,13 +49,16 @@ component AppTile inherits Rectangle {
     property <bool> bare: root.shape == "none";
     // Hover effect: lift, grow, highlight or none.
     in property <string> hover-effect: "lift";
-    property <bool> lift: ta.has-hover && root.hover-effect == "lift";
-    property <bool> grow: ta.has-hover && root.hover-effect == "grow";
+    // Magnify on hover: this tile's size factor (1 = normal), set by the bar.
+    in property <float> magnify-k: 1.0;
+    in property <bool> magnifying;
+    property <bool> lift: ta.has-hover && root.hover-effect == "lift" && !root.magnifying;
+    property <bool> grow: ta.has-hover && root.hover-effect == "grow" && !root.magnifying;
     property <bool> glow: ta.has-hover && root.hover-effect == "highlight";
     property <bool> brighten: ta.has-hover && root.hover-effect != "none";
     // The tile's drawn size: a little bigger while Grow is on and hovered.
-    property <float> grow-by: root.grow ? 1.12 : 1.0;
-    animate grow-by { duration: 150ms; easing: ease-out; }
+    property <float> grow-by: root.magnifying ? root.magnify-k : (root.grow ? 1.12 : 1.0);
+    animate grow-by { duration: 120ms; easing: ease-out; }
     property <length> t: root.tile * root.grow-by;
     property <length> rest-y: root.dragging ? 0px : (root.lift ? 2px : 6px);
     animate rest-y { duration: 150ms; easing: ease-out; }
@@ -130,7 +133,8 @@ component AppTile inherits Rectangle {
 
         // Running / focused indicator under the tile.
         Rectangle {
-            y: root.tile + 6px + 2px;
+            // Just under the tile, even while it's magnified.
+            y: Math.min(root.height - 3px, Math.max(root.tile + 8px, root.rest-y + (root.t + root.tile) / 2 + 1px));
             height: 3px;
             width: item.attention || item.focused ? 22px : (item.running ? 8px : 0px);
             x: (root.tile - self.width) / 2;
@@ -286,6 +290,17 @@ export component Bar inherits Window {
     in property <color> attention-color: #FF8A4C;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
+    // Floating dock (sized to its contents, rounded) instead of the full-width bar.
+    in property <bool> dock;
+    // How solid the bar's color is: 1 = solid, lower = see-through (blur behind).
+    in property <float> glass: 1.0;
+    // Icons swell under the pointer, neighbors a little.
+    in property <bool> magnify;
+    in property <length> dock-radius: 20px;
+    // The dock's width, for sizing its window.
+    out property <length> dock-width: root.dock-right-x + root.right-w + 14px;
+    callback dock-resized(length);
+    changed dock-width => { root.dock-resized(self.dock-width); }
     in property <Glyph> start-glyph;
     in property <float> start-turn: 90;
     in property <string> time-text: "3:39 PM";
@@ -352,8 +367,26 @@ export component Bar inherits Window {
     property <length> tile: icon-size + 14px;
     property <length> gap: 6px;
 
-    background: bar-color;
+    // A see-through or rounded bar paints its own fill; the window stays clear.
+    background: root.dock || root.glass < 1.0 ? transparent : root.bar-color;
     default-font-family: "Segoe UI Variable Text";
+
+    if root.dock || root.glass < 1.0: Rectangle {
+        border-radius: root.dock ? root.dock-radius : 0px;
+        background: root.bar-color.with-alpha(root.glass);
+        border-width: root.dock ? 1px : 0px;
+        border-color: #ffffff1a;
+    }
+
+    // Magnify: which icon the pointer is on, and how big it may get (the bar
+    // can't draw outside its window, so the room above the tiles sets it).
+    property <int> hover-i: -1;
+    property <float> mag-max: 1.0 + 10px / root.tile;
+    function mag-for(i: int) -> float {
+        if (!root.magnify || root.hover-i < 0 || root.drag-from >= 0) { return 1.0; }
+        let d = Math.abs(i - root.hover-i);
+        return d == 0 ? root.mag-max : (d == 1 ? 1.0 + (root.mag-max - 1.0) * 0.45 : (d == 2 ? 1.0 + (root.mag-max - 1.0) * 0.15 : 1.0));
+    }
 
     // Right-clicking empty bar space opens the bar menu.
     TouchArea {
@@ -366,6 +399,8 @@ export component Bar inherits Window {
 
     // Thin accent glow along the top edge.
     Rectangle {
+        x: root.dock ? root.dock-radius : 0px;
+        width: root.dock ? root.width - root.dock-radius * 2 : root.width;
         y: 0;
         height: 1px;
         background: @linear-gradient(90deg, transparent 0%, root.accent 50%, transparent 100%);
@@ -378,9 +413,21 @@ export component Bar inherits Window {
 
     property <length> in-row: root.start-pos == 0 ? 0px : root.tile + root.gap;
     property <length> row-width: Math.max(0px, root.apps.length * (root.tile + root.gap) - root.gap + root.in-row);
-    property <length> row-left: root.align-left
+    property <length> row-left: root.dock
+        ? (root.start-pos == 0 ? 14px + root.tile + 10px : 14px)
+        : (root.align-left
         ? (root.start-pos == 0 ? 14px + root.tile + 14px : 14px)
-        : (root.width - root.row-width) / 2;
+        : (root.width - root.row-width) / 2);
+    // In the dock, the tray side follows the icons after a divider.
+    property <length> dock-right-x: root.row-left + root.row-width + 12px + 1px + 12px;
+    property <length> right-w: right-row.preferred-width;
+    if root.dock: Rectangle {
+        x: root.row-left + root.row-width + 12px;
+        y: (root.height - self.height) / 2;
+        width: 1px;
+        height: 32px;
+        background: #ffffff24;
+    }
     // Left edge of the Start button, for opening the launcher above it.
     out property <length> start-x: root.start-pos == 0 ? 14px
         : (root.start-pos == 1 ? root.row-left : root.row-left + root.apps.length * (root.tile + root.gap));
@@ -428,6 +475,8 @@ export component Bar inherits Window {
             line-color: root.line-color;
             attention-color: root.attention-color;
             hover-effect: root.hover-effect;
+            magnifying: root.magnify && root.hover-i >= 0 && root.drag-from < 0;
+            magnify-k: root.mag-for(i);
             dragging: i == root.drag-from;
             drag-active: root.drag-from >= 0;
             // The dragged icon follows the mouse; the ones it passes make room.
@@ -441,7 +490,8 @@ export component Bar inherits Window {
             }
             menu => { root.app-menu(i); }
             hovered(on) => {
-                if (on) { root.hover-x = self.center-x; }
+                if (on) { root.hover-x = self.center-x; root.hover-i = i; }
+                else if (root.hover-i == i) { root.hover-i = -1; }
                 root.app-hover(i, on);
             }
             drag-started => {
@@ -477,12 +527,12 @@ export component Bar inherits Window {
 
     // Right side: network, volume, clock.
     Rectangle {
-        x: root.width - self.width - 18px;
+        x: root.dock ? root.dock-right-x + root.right-w - self.width : root.width - self.width - 18px;
         y: 0;
         width: 640px;
         height: root.height;
 
-        HorizontalLayout {
+        right-row := HorizontalLayout {
             alignment: end;
             spacing: 4px;
 

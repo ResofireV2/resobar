@@ -7,7 +7,7 @@
 //! Restore does the reverse. It is idempotent and is also run by the watchdog
 //! process if we crash, and by `resobar.exe --restore`.
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::BOOL;
@@ -200,31 +200,149 @@ pub fn set_bar_height(height_logical: f32) {
 /// the size slider is moving; `set_bar_height` follows once it stops.
 pub fn resize_bar(height_logical: f32) {
     RESIZING.store(true, Ordering::SeqCst);
-    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
-    if hwnd.0.is_null() {
-        return;
+    BAR_HEIGHT_LOGICAL.store(height_logical.round() as u32, Ordering::SeqCst);
+    place_window();
+}
+
+// ---------------------------------------------------------------------------
+// Where the bar goes: full width along the bottom, or a floating dock; shown,
+// or slid away (auto-hide) leaving a thin strip at the edge.
+// ---------------------------------------------------------------------------
+
+static DOCK: AtomicBool = AtomicBool::new(false);
+static AUTO_HIDE: AtomicBool = AtomicBool::new(false);
+/// The dock's width in logical pixels (its contents).
+static DOCK_W: AtomicU32 = AtomicU32::new(600);
+/// How far the bar is shown, 0 (slid away) to 1000 (fully shown).
+static REVEAL: AtomicU32 = AtomicU32::new(1000);
+/// The size the rounded window shape was last made for.
+static SHAPED: AtomicU32 = AtomicU32::new(0);
+
+/// Gap between a floating dock and the screen edge (logical pixels).
+const DOCK_MARGIN: f32 = 12.0;
+/// A floating dock's corner radius (logical pixels).
+pub const DOCK_RADIUS: f32 = 20.0;
+/// What stays on screen of a slid-away bar, for the pointer to find.
+const EDGE_STRIP: i32 = 2;
+
+/// Switches between the full-width bar and the floating dock, and auto-hide
+/// on or off.
+pub fn set_layout(dock: bool, auto_hide: bool) {
+    DOCK.store(dock, Ordering::SeqCst);
+    AUTO_HIDE.store(auto_hide, Ordering::SeqCst);
+    REVEAL.store(1000, Ordering::SeqCst);
+    position_appbar();
+}
+
+/// The dock's contents changed width.
+pub fn set_dock_width(width_logical: f32) {
+    let w = width_logical.round().max(100.0) as u32;
+    if DOCK_W.swap(w, Ordering::SeqCst) != w && DOCK.load(Ordering::SeqCst) {
+        place_window();
     }
+}
+
+/// Slides the bar: 0.0 away, 1.0 fully shown.
+pub fn set_reveal(f: f32) {
+    REVEAL.store(
+        (f.clamp(0.0, 1.0) * 1000.0).round() as u32,
+        Ordering::SeqCst,
+    );
+    place_window();
+}
+
+pub fn auto_hide() -> bool {
+    AUTO_HIDE.load(Ordering::SeqCst)
+}
+
+fn primary_monitor() -> Option<RECT> {
     unsafe {
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let height = (height_logical * dpi as f32 / 96.0).round() as i32;
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let m = info.rcMonitor;
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcMonitor)
+    }
+}
+
+/// The bar window's rectangle and the top of the strip it reserves.
+fn geometry(hwnd: HWND) -> Option<(RECT, i32)> {
+    let m = primary_monitor()?;
+    let scale = unsafe { GetDpiForWindow(hwnd).max(96) } as f32 / 96.0;
+    let px = |v: f32| (v * scale).round() as i32;
+    let height = px(BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst) as f32);
+    let dock = DOCK.load(Ordering::SeqCst);
+    let (left, width, margin) = if dock {
+        let w = px(DOCK_W.load(Ordering::SeqCst) as f32).min(m.right - m.left);
+        (m.left + (m.right - m.left - w) / 2, w, px(DOCK_MARGIN))
+    } else {
+        (m.left, m.right - m.left, 0)
+    };
+    let shown_top = m.bottom - margin - height;
+    let hidden_top = m.bottom - EDGE_STRIP;
+    let reveal = REVEAL.load(Ordering::SeqCst) as f32 / 1000.0;
+    let top = hidden_top + ((shown_top - hidden_top) as f32 * reveal).round() as i32;
+    let rect = RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    };
+    // Auto-hide reserves nothing; otherwise everything down to the bar (and
+    // its margin) is the bar's.
+    let reserve_top = if AUTO_HIDE.load(Ordering::SeqCst) {
+        m.bottom
+    } else {
+        shown_top
+    };
+    Some((rect, reserve_top))
+}
+
+/// Moves the bar window to where it belongs now (no screen-space changes).
+fn place_window() {
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    let Some((r, _)) = geometry(hwnd) else { return };
+    unsafe {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            m.left,
-            m.bottom - height,
-            m.right - m.left,
-            height,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
             SWP_NOACTIVATE,
         );
+    }
+    shape_window(hwnd, r.right - r.left, r.bottom - r.top);
+}
+
+/// A floating dock gets rounded ends; the full-width bar is a plain rectangle.
+fn shape_window(hwnd: HWND, w: i32, h: i32) {
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
+    let key = if DOCK.load(Ordering::SeqCst) {
+        ((w as u32) << 16) | (h as u32 & 0xFFFF)
+    } else {
+        0
+    };
+    if SHAPED.swap(key, Ordering::SeqCst) == key {
+        return;
+    }
+    unsafe {
+        if key == 0 {
+            SetWindowRgn(hwnd, Some(HRGN::default()), true);
+        } else {
+            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            let d = (DOCK_RADIUS * 2.0 * scale).round() as i32;
+            // Windows owns the region once it's set.
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+            SetWindowRgn(hwnd, Some(rgn), true);
+        }
     }
 }
 
@@ -234,50 +352,31 @@ pub fn position_appbar() {
     if hwnd.0.is_null() {
         return;
     }
+    let (Some(m), Some((_, reserve_top))) = (primary_monitor(), geometry(hwnd)) else {
+        return;
+    };
     unsafe {
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let height =
-            (BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst) as f32 * dpi as f32 / 96.0).round() as i32;
-
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let m = info.rcMonitor;
-
         let mut data = abd(hwnd);
         data.uEdge = ABE_BOTTOM;
         data.rc = RECT {
             left: m.left,
-            top: m.bottom - height,
+            top: reserve_top,
             right: m.right,
             bottom: m.bottom,
         };
         SHAppBarMessage(ABM_QUERYPOS, &mut data);
-        data.rc.top = data.rc.bottom - height;
+        data.rc.top = reserve_top;
+        data.rc.bottom = m.bottom;
         SHAppBarMessage(ABM_SETPOS, &mut data);
-
-        // Place the bar from our own numbers. The app-bar reply above can't be
-        // trusted while Resobar hosts the tray: those requests then reach
-        // Resobar's tray window first and don't make it back intact.
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            m.left,
-            m.bottom - height,
-            m.right - m.left,
-            height,
-            SWP_NOACTIVATE,
-        );
     }
+    // Place the bar from our own numbers. The app-bar reply above can't be
+    // trusted while Resobar hosts the tray: those requests then reach
+    // Resobar's tray window first and don't make it back intact.
+    place_window();
     fit_work_area();
 }
 
-/// Puts the bar back on the bottom edge if anything moved or resized it,
+/// Puts the bar back where it belongs if anything moved or resized it,
 /// then checks the usable area. Runs on the guard timer.
 pub fn keep_docked() {
     let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
@@ -291,26 +390,13 @@ pub fn keep_docked() {
         {
             return;
         }
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let height =
-            (BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst) as f32 * dpi as f32 / 96.0).round() as i32;
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
         let mut bar = RECT::default();
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() || GetWindowRect(hwnd, &mut bar).is_err()
-        {
+        let Some((want, _)) = geometry(hwnd) else {
+            return;
+        };
+        if GetWindowRect(hwnd, &mut bar).is_err() {
             return;
         }
-        let m = info.rcMonitor;
-        let want = RECT {
-            left: m.left,
-            top: m.bottom - height,
-            right: m.right,
-            bottom: m.bottom,
-        };
         if bar != want {
             position_appbar();
             return;
@@ -352,10 +438,12 @@ pub fn fit_work_area() {
         return;
     }
     unsafe {
-        let mut bar = RECT::default();
-        if GetWindowRect(hwnd, &mut bar).is_err() || !IsWindowVisible(hwnd).as_bool() {
+        if !IsWindowVisible(hwnd).as_bool() {
             return;
         }
+        let Some((_, reserve_top)) = geometry(hwnd) else {
+            return;
+        };
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -369,9 +457,9 @@ pub fn fit_work_area() {
             left: m.left,
             top: m.top,
             right: m.right,
-            bottom: bar.top,
+            bottom: reserve_top,
         };
-        if info.rcWork == want || bar.top <= m.top {
+        if info.rcWork == want || reserve_top <= m.top {
             return;
         }
         let mut area = want;
@@ -468,6 +556,29 @@ unsafe extern "system" fn subclass_proc(
             let _ = slint::invoke_from_event_loop(f);
         }
     }
+    // The pointer coming onto and leaving the bar (for auto-hide).
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    if msg == WM_MOUSEMOVE && !HOVERING.swap(true, Ordering::SeqCst) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        };
+        let mut t = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        let _ = unsafe { TrackMouseEvent(&mut t) };
+        if let Some(f) = ON_HOVER.get().copied() {
+            let _ = slint::invoke_from_event_loop(move || f(true));
+        }
+    }
+    if msg == WM_MOUSELEAVE && HOVERING.swap(false, Ordering::SeqCst) {
+        if let Some(f) = ON_HOVER.get().copied() {
+            let _ = slint::invoke_from_event_loop(move || f(false));
+        }
+    }
     // Clicking the bar never takes focus from the app (or popup) you're in.
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE);
@@ -549,5 +660,72 @@ pub fn resource_report() -> String {
             mb(mem.PrivateUsage),
             secs(k) + secs(u)
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pointer on the bar (auto-hide) and blur behind it
+// ---------------------------------------------------------------------------
+
+static HOVERING: AtomicBool = AtomicBool::new(false);
+static ON_HOVER: OnceLock<fn(bool)> = OnceLock::new();
+
+/// Calls `f(true)` when the pointer comes onto the bar and `f(false)` when it
+/// leaves (on the UI thread).
+pub fn on_bar_hover(f: fn(bool)) {
+    let _ = ON_HOVER.set(f);
+}
+
+/// True while the pointer is on the bar.
+pub fn bar_hovered() -> bool {
+    HOVERING.load(Ordering::SeqCst)
+}
+
+#[repr(C)]
+struct AccentPolicy {
+    state: u32,
+    flags: u32,
+    gradient: u32,
+    animation: u32,
+}
+
+#[repr(C)]
+struct CompositionData {
+    attribute: u32,
+    data: *mut core::ffi::c_void,
+    size: usize,
+}
+
+/// Has Windows blur whatever is behind the bar (on) or not (off). Resobar
+/// draws its own tint on top, so the blur itself is left untinted.
+pub fn set_blur(on: bool) {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    if hwnd.0.is_null() {
+        return;
+    }
+    type SetWca = unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return;
+        };
+        let Some(f) = GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
+        else {
+            return;
+        };
+        let set: SetWca = std::mem::transmute(f);
+        // 3 = blur behind; 0 = off. The tint (AABBGGRR) is almost clear.
+        let mut policy = AccentPolicy {
+            state: if on { 3 } else { 0 },
+            flags: 0,
+            gradient: 0x0100_0000,
+            animation: 0,
+        };
+        let mut data = CompositionData {
+            attribute: 19, // WCA_ACCENT_POLICY
+            data: &mut policy as *mut AccentPolicy as *mut _,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        let _ = set(hwnd, &mut data);
     }
 }

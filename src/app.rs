@@ -35,6 +35,10 @@ use crate::{
 /// The Windows taskbar's auto-hide state before we started, for restoring.
 static PREV_STATE: AtomicU32 = AtomicU32::new(0);
 static TOOK_OVER: AtomicBool = AtomicBool::new(false);
+/// Drawing with the GPU (needed for see-through windows, so for blur).
+static GPU: AtomicBool = AtomicBool::new(false);
+/// Start Resobar again after it closes (switching renderer for blur).
+static RESTART: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The running app, reachable from callbacks that arrive from other threads
@@ -193,6 +197,13 @@ struct App {
     catalog: RefCell<Vec<CatalogApp>>,
     /// The volume panel's output devices (ids) and apps (session keys), by row.
     audio_ids: RefCell<Vec<String>>,
+    /// Dock and auto-hide as last given to the shell.
+    bar_mode: Cell<(bool, bool)>,
+    /// How far the bar is shown (auto-hide), 0..1, and where it's sliding to.
+    reveal: Cell<f32>,
+    reveal_to: Cell<f32>,
+    slide: Timer,
+    hide_wait: Timer,
     audio_keys: RefCell<Vec<String>>,
     catalog_loaded: Cell<bool>,
     /// "shell:appsfolder\<id>" (lower-case) for every installed app.
@@ -249,11 +260,10 @@ pub fn main() {
     // Draw with the CPU by default. The bar and popups redraw rarely, and a GPU
     // renderer would hold a graphics context (tens of MB) for every window,
     // hidden or not. `renderer = "gpu"` in the config switches back.
-    let renderer = if cfg.renderer == "gpu" {
-        "femtovg"
-    } else {
-        "software"
-    };
+    // Blur needs see-through windows, which only the GPU renderer draws.
+    let gpu = cfg.renderer == "gpu" || cfg.blur != "off";
+    GPU.store(gpu, Ordering::SeqCst);
+    let renderer = if gpu { "femtovg" } else { "software" };
     if slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name(renderer.into())
@@ -352,6 +362,11 @@ pub fn main() {
         }),
         catalog: RefCell::new(Vec::new()),
         audio_ids: RefCell::new(Vec::new()),
+        bar_mode: Cell::new((false, false)),
+        reveal: Cell::new(1.0),
+        reveal_to: Cell::new(1.0),
+        slide: Timer::default(),
+        hide_wait: Timer::default(),
         audio_keys: RefCell::new(Vec::new()),
         catalog_loaded: Cell::new(false),
         catalog_keys: RefCell::new(Default::default()),
@@ -496,6 +511,11 @@ pub fn main() {
     tray::stop();
     restore();
     tray::broadcast_taskbar_created();
+    if RESTART.load(Ordering::SeqCst) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
 }
 
 fn with_app_ret<T>(f: impl FnOnce(&Rc<App>) -> T) -> Option<T> {
@@ -583,6 +603,9 @@ impl App {
         watchdog::spawn(PREV_STATE.load(Ordering::SeqCst));
         let height = bar_height(&self.state.borrow().cfg);
         shell::become_appbar(HWND(bar as *mut _), height);
+        shell::on_bar_hover(|on| with_app(|a| a.bar_hover(on)));
+        self.bar.on_dock_resized(shell::set_dock_width);
+        self.apply_bar_mode();
 
         self.fill_missing_app_ids();
         let model = self.state.borrow().model.clone();
@@ -748,6 +771,7 @@ impl App {
 
     fn apply_style(&self) {
         self.apply_colors();
+        self.apply_bar_mode();
         // Icon style or color changed: recolor the icons everywhere.
         let target = self.tone_target();
         let look = {
@@ -1795,6 +1819,7 @@ impl App {
     }
 
     fn open_launcher(self: &Rc<Self>) {
+        self.reveal_now();
         if self.launcher_hwnd.get() == 0 {
             return;
         }
@@ -1960,6 +1985,7 @@ impl App {
         }
         if owner.is_none() {
             self.hide_popups();
+            self.reveal_now();
         }
         let height_logical: f32 = 16.0
             + items
@@ -2075,11 +2101,122 @@ impl App {
         if on {
             v.push(p);
         }
-        if v.is_empty() {
+        let none = v.is_empty();
+        drop(v);
+        if none {
             mousehook::stop();
+            self.schedule_hide();
         } else {
             mousehook::start(|x, y| with_app(|a| a.on_click_anywhere(x, y)));
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Bar style: full width or floating dock, blur, auto-hide, magnify
+    // -----------------------------------------------------------------------
+
+    fn apply_bar_mode(&self) {
+        let (dock, auto_hide, magnify, blur) = {
+            let c = &self.state.borrow().cfg;
+            (
+                c.bar_style == "dock",
+                c.auto_hide,
+                c.magnify,
+                c.blur.clone(),
+            )
+        };
+        let gpu = GPU.load(Ordering::SeqCst);
+        let glass = match (gpu, blur.as_str()) {
+            (true, "light") => 0.55,
+            (true, "strong") => 0.3,
+            _ => 1.0,
+        };
+        self.bar.set_dock(dock);
+        self.bar.set_magnify(magnify);
+        self.bar.set_glass(glass);
+        self.bar.set_dock_radius(shell::DOCK_RADIUS);
+        shell::set_dock_width(self.bar.get_dock_width());
+        shell::set_blur(glass < 1.0);
+        if self.bar_mode.replace((dock, auto_hide)) != (dock, auto_hide) {
+            shell::set_layout(dock, auto_hide);
+            self.reveal.set(1.0);
+            self.reveal_to.set(1.0);
+            self.schedule_hide();
+        }
+    }
+
+    /// The pointer came onto (true) or left (false) the bar.
+    fn bar_hover(&self, on: bool) {
+        if on {
+            self.hide_wait.stop();
+            self.slide_to(1.0);
+        } else {
+            self.schedule_hide();
+        }
+    }
+
+    /// With auto-hide, slides the bar away shortly after the pointer leaves
+    /// it, unless a popup is open or the pointer came back.
+    fn schedule_hide(&self) {
+        if !shell::auto_hide() {
+            return;
+        }
+        self.hide_wait
+            .start(TimerMode::SingleShot, Duration::from_millis(600), || {
+                with_app(|a| {
+                    if shell::auto_hide() && !shell::bar_hovered() && a.visible.borrow().is_empty()
+                    {
+                        a.slide_to(0.0);
+                    }
+                })
+            });
+    }
+
+    /// Shows the bar at once (a popup is about to open above it).
+    fn reveal_now(&self) {
+        if !shell::auto_hide() {
+            return;
+        }
+        self.hide_wait.stop();
+        self.slide.stop();
+        self.reveal.set(1.0);
+        self.reveal_to.set(1.0);
+        shell::set_reveal(1.0);
+    }
+
+    /// Slides the bar toward shown (1.0) or away (0.0).
+    fn slide_to(&self, target: f32) {
+        if !shell::auto_hide() && target < 1.0 {
+            return;
+        }
+        self.reveal_to.set(target);
+        if (self.reveal.get() - target).abs() < 0.001 {
+            return;
+        }
+        self.slide
+            .start(TimerMode::Repeated, Duration::from_millis(15), || {
+                with_app(|a| {
+                    let (now, to) = (a.reveal.get(), a.reveal_to.get());
+                    let step = 0.12;
+                    let next = if to > now {
+                        (now + step).min(to)
+                    } else {
+                        (now - step).max(to)
+                    };
+                    a.reveal.set(next);
+                    // Ease out: fast at first, settling at the end.
+                    let eased = 1.0 - (1.0 - next) * (1.0 - next);
+                    shell::set_reveal(if to > now {
+                        eased.max(next)
+                    } else {
+                        next * next
+                    });
+                    if (next - to).abs() < 0.001 {
+                        shell::set_reveal(to);
+                        a.slide.stop();
+                    }
+                })
+            });
     }
 
     fn hwnd_of(&self, p: Popup) -> isize {
@@ -2221,6 +2358,14 @@ impl App {
         let cfg = &st.cfg;
         let ui = &self.appearance;
         ui.set_tab(self.appearance_tab.get());
+        ui.set_bar_style_index(if cfg.bar_style == "dock" { 1 } else { 0 });
+        ui.set_blur_index(match cfg.blur.as_str() {
+            "light" => 1,
+            "strong" => 2,
+            _ => 0,
+        });
+        ui.set_auto_hide(cfg.auto_hide);
+        ui.set_magnify(cfg.magnify);
         ui.set_icon_size(cfg.icon_size);
         ui.set_start_options(ModelRc::new(VecModel::from(style::all_glyphs(accent))));
         ui.set_start_index(style::start_index(&cfg.start_icon) as i32);
@@ -2387,6 +2532,27 @@ impl App {
                 a.change(|c| c.hover_effect = id.into());
             })
         });
+        ui.on_pick_bar_style(|i| {
+            with_app(|a| a.change(|c| c.bar_style = if i == 1 { "dock" } else { "bar" }.into()))
+        });
+        ui.on_pick_blur(|i| {
+            with_app(|a| {
+                let level = match i {
+                    1 => "light",
+                    2 => "strong",
+                    _ => "off",
+                };
+                a.change(|c| c.blur = level.into());
+                // Blur needs the GPU renderer, which is picked at startup:
+                // start again with it.
+                if level != "off" && !GPU.load(Ordering::SeqCst) {
+                    RESTART.store(true, Ordering::SeqCst);
+                    let _ = slint::quit_event_loop();
+                }
+            })
+        });
+        ui.on_toggle_auto_hide(|| with_app(|a| a.change(|c| c.auto_hide = !c.auto_hide)));
+        ui.on_toggle_magnify(|| with_app(|a| a.change(|c| c.magnify = !c.magnify)));
         ui.on_toggle_previews(|| {
             with_app(|a| a.change(|c| c.window_previews = !c.window_previews))
         });
@@ -2736,6 +2902,7 @@ impl App {
     }
 
     fn open_volume(self: &Rc<Self>) {
+        self.reveal_now();
         if self.volume_hwnd.get() == 0 {
             return;
         }
@@ -2897,6 +3064,7 @@ impl App {
     }
 
     fn open_tray(self: &Rc<Self>) {
+        self.reveal_now();
         if self.tray_hwnd.get() == 0 {
             return;
         }
@@ -3354,6 +3522,7 @@ impl App {
     }
 
     fn open_media(&self) {
+        self.reveal_now();
         if self.media_hwnd.get() == 0 || self.media_now.borrow().is_none() {
             return;
         }
@@ -3771,6 +3940,7 @@ impl App {
     /// Shows previews of app `i`'s windows above its icon (anchored at
     /// `anchor_x`, in bar coordinates). Hover-opened previews don't take focus.
     fn open_previews(&self, i: usize, by_hover: bool, anchor_x: f32) {
+        self.reveal_now();
         let Some(entry) = self.state.borrow().entries.get(i).cloned() else {
             return;
         };

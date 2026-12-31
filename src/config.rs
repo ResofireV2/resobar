@@ -50,8 +50,17 @@ pub struct Config {
     pub window_previews: bool,
     /// Show what's playing (media pill and now-playing panel) by the tray.
     pub media_player: bool,
-    /// How windows are drawn: software (CPU, lighter) or gpu.
+    /// How windows are drawn: software (CPU, lighter) or gpu. Blur always
+    /// uses gpu.
     pub renderer: String,
+    /// bar (full width along the bottom) or dock (floating, sized to its icons).
+    pub bar_style: String,
+    /// Blur behind the bar: off, light or strong.
+    pub blur: String,
+    /// Slide the bar away until the pointer reaches the bottom edge.
+    pub auto_hide: bool,
+    /// Icons swell under the pointer, neighbors a little.
+    pub magnify: bool,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -113,6 +122,10 @@ impl Default for Config {
             window_previews: true,
             media_player: false,
             renderer: "software".into(),
+            bar_style: "bar".into(),
+            blur: "off".into(),
+            auto_hide: false,
+            magnify: false,
             clock_24h: false,
             windows_key: true,
             system_tray: true,
