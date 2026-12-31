@@ -891,6 +891,7 @@ impl App {
             .on_show_all(|| with_app(|a| a.open_all_apps()));
         self.launcher
             .on_open_settings(|| with_app(|a| a.open_appearance()));
+        self.launcher.on_power_menu(|| with_app(|a| a.power_menu()));
 
         // All apps
         self.all
@@ -1974,6 +1975,38 @@ impl App {
         popup::place(self.menu_hwnd.get(), x, y, w, h);
         popup::focus(self.menu_hwnd.get());
         self.set_visible(Popup::Menu, true);
+    }
+
+    /// Lock, sign out, sleep, restart and shut down, from the launcher.
+    fn power_menu(self: &Rc<Self>) {
+        const LOCK: i32 = 1;
+        const SIGN_OUT: i32 = 2;
+        const SLEEP: i32 = 3;
+        const RESTART: i32 = 4;
+        const SHUT_DOWN: i32 = 5;
+        let items = vec![
+            item(LOCK, "Lock"),
+            item(SIGN_OUT, "Sign out"),
+            MenuItem {
+                id: 0,
+                label: "".into(),
+                kind: "separator".into(),
+            },
+            item(SLEEP, "Sleep"),
+            item(RESTART, "Restart"),
+            item(SHUT_DOWN, "Shut down"),
+        ];
+        self.show_menu(items, Some(Popup::Launcher), |id| {
+            with_app(|a| a.hide_popups());
+            match id {
+                LOCK => crate::win::power::lock(),
+                SIGN_OUT => crate::win::power::sign_out(),
+                SLEEP => crate::win::power::sleep(),
+                RESTART => crate::win::power::restart(),
+                SHUT_DOWN => crate::win::power::shut_down(),
+                _ => {}
+            }
+        });
     }
 
     fn close_menu(&self) {

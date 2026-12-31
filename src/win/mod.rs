@@ -11,6 +11,7 @@ pub mod mousehook;
 pub mod network;
 pub mod pins;
 pub mod popup;
+pub mod power;
 pub mod shell;
 pub mod startpins;
 pub mod thumbs;

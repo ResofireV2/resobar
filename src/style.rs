@@ -365,4 +365,3 @@ mod icon_color_tests {
         assert!(icon_color(&clear).is_none());
     }
 }
-

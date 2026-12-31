@@ -51,6 +51,7 @@ export component Launcher inherits Window {
     callback dismiss();
     callback show-all();
     callback open-settings();
+    callback power-menu();
     // Resizing by an edge or corner (see Grip).
     callback resize-begin(string);
     callback resize-drag();
@@ -263,11 +264,20 @@ export component Launcher inherits Window {
                     tip-side: "left";
                     clicked => { root.show-all(); }
                 }
-                IconButton {
-                    icon: Icons.settings;
-                    tip: "Settings";
-                    tip-side: "right";
-                    clicked => { root.open-settings(); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    IconButton {
+                        icon: Icons.settings;
+                        tip: "Settings";
+                        tip-side: "right";
+                        clicked => { root.open-settings(); }
+                    }
+                    IconButton {
+                        icon: Icons.power;
+                        tip: "Power";
+                        tip-side: "right";
+                        clicked => { root.power-menu(); }
+                    }
                 }
             }
         }
