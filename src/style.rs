@@ -329,6 +329,9 @@ pub fn icon_color(rgba: &[u8]) -> Option<Color> {
     Some(from_hsv(h, s.clamp(0.4, 0.72), v.max(0.95)))
 }
 
+/// How bar icons react to the pointer.
+pub const HOVER_EFFECTS: [&str; 4] = ["lift", "grow", "highlight", "none"];
+
 #[cfg(test)]
 mod icon_color_tests {
     use super::*;
@@ -363,5 +366,3 @@ mod icon_color_tests {
     }
 }
 
-/// How bar icons react to the pointer.
-pub const HOVER_EFFECTS: [&str; 4] = ["lift", "grow", "highlight", "none"];

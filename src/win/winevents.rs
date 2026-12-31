@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE,
+    GetAncestor, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
     EVENT_SYSTEM_MINIMIZESTART, GA_ROOT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
@@ -36,6 +36,19 @@ unsafe extern "system" fn callback(
         if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
             return;
         }
+    }
+    // Browsers, Steam and the like open and close invisible tooltip and menu
+    // windows all the time. Only windows that are, or could be, on the bar matter.
+    let relevant = match event {
+        EVENT_SYSTEM_FOREGROUND => true,
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
+            crate::win::apps::listed(hwnd.0 as isize) || crate::win::apps::could_list(hwnd)
+        }
+        // Destroyed, hidden, cloaked, minimized or restored.
+        _ => crate::win::apps::listed(hwnd.0 as isize),
+    };
+    if !relevant {
+        return;
     }
     if let Some(f) = ON_EVENT.with(Cell::get) {
         f();

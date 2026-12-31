@@ -196,6 +196,17 @@ unsafe extern "system" fn enum_proc(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// True if `h` was on the bar at the last refresh.
+pub fn listed(h: isize) -> bool {
+    CACHE.with(|c| c.borrow().contains_key(&h))
+}
+
+/// True if `h` would get a button now (visible, titled, not a tool or owned
+/// pop-up window).
+pub fn could_list(h: HWND) -> bool {
+    is_taskbar_window(h, HWND::default())
+}
+
 /// All windows that should have a taskbar button, in Z-order (most recent first).
 pub fn list_windows(own: isize) -> Vec<AppWindow> {
     let mut state = EnumState {

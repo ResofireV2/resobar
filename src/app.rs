@@ -1,7 +1,7 @@
 //! Startup, the bar's update loop, the launcher, menus, and shutdown.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -1094,10 +1094,11 @@ impl App {
                 e.windows.iter().any(|w| att.contains(w))
             };
             let own_icon = icon_for(&mut st.icons, &e.key, pinned.as_ref());
-            let line_tint = self.line_tint(&st.cfg, &e.name, own_icon.as_ref());
+            let line_tint = self.line_tint(&st.cfg, &e.name, exe, own_icon.as_ref());
             let svg = online_icon(
                 &st.cfg,
                 &e.name,
+                exe,
                 line_tint.unwrap_or(self.bar.get_line_color()),
             );
             items.push(AppItem {
@@ -1214,10 +1215,14 @@ impl App {
             ));
         }
         items.push(separator());
+        let app_exe = cfg_entry
+            .as_ref()
+            .map(|p| p.path.clone())
+            .unwrap_or(entry.key.clone());
         items.push(item(ICON, "Choose icon…"));
         if self.state.borrow().cfg.icon_style == "line" {
             items.push(item(COLOR, "Icon color…"));
-            if self.has_line_tint(&entry.name) {
+            if self.has_line_tint(&entry.name, &app_exe) {
                 items.push(item(RESET_COLOR, "Reset icon color"));
             }
         }
@@ -1232,19 +1237,15 @@ impl App {
                 match id {
                     NEW => launch_entry(&entry, cfg_entry.as_ref()),
                     ICON => {
-                        let exe = cfg_entry
-                            .as_ref()
-                            .map(|p| p.path.clone())
-                            .unwrap_or(entry.key.clone());
-                        a.open_icon_picker(&entry.name, &exe);
+                        a.open_icon_picker(&entry.name, &app_exe);
                     }
                     COLOR => {
                         let icon = slint::Model::row_data(&a.bar.get_apps(), i).map(|it| it.icon);
-                        a.pick_line_tint(&entry.name, icon);
+                        a.pick_line_tint(&entry.name, &app_exe, icon);
                         return;
                     }
                     RESET_COLOR => {
-                        a.set_line_tint(&entry.name, None);
+                        a.set_line_tint(&entry.name, &app_exe, None);
                         return;
                     }
                     CLOSE => entry.windows.iter().for_each(|w| apps::close(*w)),
@@ -1530,14 +1531,28 @@ impl App {
     }
 
     fn launch_item(&self, c: &CatalogApp, selected: bool) -> LaunchItem {
-        let icon = match (self.tone_target(), &c.image) {
-            (Some(rgb), Some(img)) => self.toned_icon(&c.launch, img, rgb).or(c.image.clone()),
-            _ => c.image.clone(),
+        // A custom icon set on the app's taskbar pin shows here too.
+        let custom = {
+            let mut st = self.state.borrow_mut();
+            let pin = st
+                .cfg
+                .pinned
+                .iter()
+                .find(|p| p.icon.is_some() && pin_is_app(p, c))
+                .cloned();
+            pin.and_then(|p| icon_for(&mut st.icons, &p.path, Some(&p)))
         };
-        let line_tint = self.line_tint(&self.state.borrow().cfg, &c.name, c.image.as_ref());
+        let image = custom.or_else(|| c.image.clone());
+        let icon = match (self.tone_target(), &image) {
+            (Some(rgb), Some(img)) => self.toned_icon(&c.launch, img, rgb).or(image.clone()),
+            _ => image.clone(),
+        };
+        let exe = c.exe.as_deref().unwrap_or(&c.launch);
+        let line_tint = self.line_tint(&self.state.borrow().cfg, &c.name, exe, image.as_ref());
         let svg = online_icon(
             &self.state.borrow().cfg,
             &c.name,
+            exe,
             line_tint.unwrap_or(self.bar.get_line_color()),
         );
         LaunchItem {
@@ -1545,12 +1560,7 @@ impl App {
             svg: svg.unwrap_or_default(),
             has_line_tint: line_tint.is_some(),
             line_tint: line_tint.unwrap_or_default(),
-            line: line_icon(
-                &self.state.borrow().cfg,
-                &c.name,
-                c.exe.as_deref().unwrap_or(&c.launch),
-            )
-            .into(),
+            line: line_icon(&self.state.borrow().cfg, &c.name, exe).into(),
             name: c.name.clone().into(),
             has_icon: icon.is_some(),
             icon: icon.unwrap_or_default(),
@@ -1689,7 +1699,7 @@ impl App {
         ];
         if self.state.borrow().cfg.icon_style == "line" {
             items.push(item(COLOR, "Icon color…"));
-            if self.has_line_tint(&name) {
+            if self.has_line_tint(&name, exe.as_deref().unwrap_or(&launch)) {
                 items.push(item(RESET_COLOR, "Reset icon color"));
             }
         }
@@ -1733,11 +1743,11 @@ impl App {
                     }
                     COLOR => {
                         let icon = a.catalog.borrow().get(idx).and_then(|c| c.image.clone());
-                        a.pick_line_tint(&name, icon);
+                        a.pick_line_tint(&name, exe.as_deref().unwrap_or(&launch), icon);
                         return;
                     }
                     RESET_COLOR => {
-                        a.set_line_tint(&name, None);
+                        a.set_line_tint(&name, exe.as_deref().unwrap_or(&launch), None);
                         return;
                     }
                     _ => {}
@@ -2055,7 +2065,7 @@ impl App {
         let tray_pid = self.tray_menu_pid.get();
         if tray_pid != 0 {
             let (pid, menu_like) = popup::under(x, y);
-            if pid == tray_pid && menu_like {
+            if menu_like && popup::in_family(pid, tray_pid) {
                 return;
             }
         }
@@ -2070,6 +2080,12 @@ impl App {
         // Appearance and the icon picker are normal windows: they stay open
         // until you close them.
         if lost == self.appearance_hwnd.get() || lost == self.picker_hwnd.get() {
+            return;
+        }
+        // The tray list closes on a click outside it (or its app's menu),
+        // never on focus alone: focus bounces when it first opens, and an
+        // app's menu takes focus while the list should stay.
+        if lost == self.tray_hwnd.get() {
             return;
         }
         let ours = [
@@ -2107,7 +2123,7 @@ impl App {
                         a.winlist_hwnd.get(),
                     ];
                     let tray_pid = a.tray_menu_pid.get();
-                    if tray_pid != 0 && popup::foreground_pid() == tray_pid {
+                    if tray_pid != 0 && popup::in_family(popup::foreground_pid(), tray_pid) {
                         return;
                     }
                     if !ours.contains(&fg) {
@@ -2928,6 +2944,17 @@ fn lighten(c: slint::Color, t: f32) -> slint::Color {
     slint::Color::from_rgb_u8(f(c.red()), f(c.green()), f(c.blue()))
 }
 
+/// True if a taskbar pin and an app-list entry are the same program.
+fn pin_is_app(p: &Pinned, c: &CatalogApp) -> bool {
+    let same = |a: &str, b: &str| !a.is_empty() && a.eq_ignore_ascii_case(b);
+    let path_matches =
+        c.exe.as_deref().is_some_and(|e| same(&p.path, e)) || same(&p.path, &c.launch);
+    let launch_matches = p.launch.as_deref().is_some_and(|l| same(l, &c.launch));
+    // A shared helper (browser web apps) only counts with a matching name.
+    let shared = p.path.to_lowercase().ends_with("_proxy.exe");
+    launch_matches || (path_matches && (!shared || plain_name(&p.name) == plain_name(&c.name)))
+}
+
 fn icon_for(
     cache: &mut HashMap<String, Option<Image>>,
     key: &str,
@@ -3216,12 +3243,60 @@ fn clock_text(secs: f64) -> String {
 // Line icons
 // ---------------------------------------------------------------------------
 
+/// An app's name with case, spaces and punctuation ignored, so the bar's
+/// "EpicGamesLauncher" and All apps' "Epic Games Launcher" are one app.
+fn plain_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The settings key for an app's program, when that program is its own: an
+/// .exe, or a Store app's id. Browser web apps share one helper program, so
+/// they go by name instead.
+fn program_key(exe: &str) -> Option<String> {
+    let e = exe.trim().to_lowercase();
+    let own = !e.is_empty() && !e.ends_with("_proxy.exe") && !e.ends_with(".lnk");
+    own.then(|| format!("app:{e}"))
+}
+
+/// Finds a per-app setting (line icon, line color) whichever window it was
+/// set from: by program first, then by name.
+fn app_setting<'a>(map: &'a BTreeMap<String, String>, name: &str, exe: &str) -> Option<&'a String> {
+    if let Some(v) = program_key(exe).and_then(|k| map.get(&k)) {
+        return Some(v);
+    }
+    let plain = plain_name(name);
+    map.iter()
+        .find(|(k, _)| !k.starts_with("app:") && plain_name(k) == plain)
+        .map(|(_, v)| v)
+}
+
+/// Sets (or with None, clears) a per-app setting, replacing any copies saved
+/// under its other names.
+fn set_app_setting(
+    map: &mut BTreeMap<String, String>,
+    name: &str,
+    exe: &str,
+    value: Option<String>,
+) {
+    let program = program_key(exe);
+    let plain = plain_name(name);
+    map.retain(|k, _| {
+        Some(k) != program.as_ref() && (k.starts_with("app:") || plain_name(k) != plain)
+    });
+    if let Some(v) = value {
+        map.insert(program.unwrap_or(plain), v);
+    }
+}
+
 /// The line icon to draw for an app (path data), or "" for its own icon.
 fn line_icon(cfg: &Config, name: &str, exe: &str) -> &'static str {
     if cfg.icon_style != "line" {
         return "";
     }
-    let chosen = cfg.line_icons.get(&name.to_lowercase()).map(String::as_str);
+    let chosen = app_setting(&cfg.line_icons, name, exe).map(String::as_str);
     let icon = match chosen {
         Some("none") => None,
         Some(icon) => Some(icon),
@@ -3231,11 +3306,11 @@ fn line_icon(cfg: &Config, name: &str, exe: &str) -> &'static str {
 }
 
 /// The online icon picked for an app, drawn as published, if Line style is on.
-fn online_icon(cfg: &Config, name: &str, color: slint::Color) -> Option<Image> {
+fn online_icon(cfg: &Config, name: &str, exe: &str, color: slint::Color) -> Option<Image> {
     if cfg.icon_style != "line" {
         return None;
     }
-    let id = cfg.line_icons.get(&name.to_lowercase())?;
+    let id = app_setting(&cfg.line_icons, name, exe)?;
     crate::iconify::image(id, color)
 }
 
@@ -3256,12 +3331,7 @@ impl App {
         }
         self.hide_popups();
         *self.picker_for.borrow_mut() = Some((name.to_string(), exe.to_string()));
-        let current = self
-            .state
-            .borrow()
-            .cfg
-            .line_icons
-            .get(&name.to_lowercase())
+        let current = app_setting(&self.state.borrow().cfg.line_icons, name, exe)
             .cloned()
             .unwrap_or_default();
         let p = &self.picker;
@@ -3423,17 +3493,13 @@ impl App {
 
     /// Saves the choice for the app being picked for ("" = automatic).
     fn set_line_icon(&self, choice: &str) {
-        let Some((name, _)) = self.picker_for.borrow().clone() else {
+        let Some((name, exe)) = self.picker_for.borrow().clone() else {
             return;
         };
         {
             let mut st = self.state.borrow_mut();
-            let key = name.to_lowercase();
-            if choice.is_empty() {
-                st.cfg.line_icons.remove(&key);
-            } else {
-                st.cfg.line_icons.insert(key, choice.to_string());
-            }
+            let value = (!choice.is_empty()).then(|| choice.to_string());
+            set_app_setting(&mut st.cfg.line_icons, &name, &exe, value);
             // Picking an icon means wanting to see it.
             if choice != "none" && !choice.is_empty() {
                 st.cfg.icon_style = "line".into();
@@ -3446,6 +3512,13 @@ impl App {
         self.apply_style();
         self.refresh();
         self.fill_appearance();
+        if self.is_visible(Popup::Launcher) {
+            self.fill_launcher();
+        }
+        if self.is_visible(Popup::AllApps) {
+            let f = self.all.get_filter();
+            self.fill_all_apps(&f);
+        }
     }
 
     fn wire_picker(self: &Rc<Self>) {
@@ -3733,12 +3806,18 @@ impl App {
 impl App {
     /// A line icon's own color: one picked for the app, or (with "App
     /// colors") the main color of its real icon. None = the shared line color.
-    fn line_tint(&self, cfg: &Config, name: &str, icon: Option<&Image>) -> Option<slint::Color> {
+    fn line_tint(
+        &self,
+        cfg: &Config,
+        name: &str,
+        exe: &str,
+        icon: Option<&Image>,
+    ) -> Option<slint::Color> {
         if cfg.icon_style != "line" {
             return None;
         }
         let key = name.to_lowercase();
-        if let Some(hex) = cfg.line_tints.get(&key) {
+        if let Some(hex) = app_setting(&cfg.line_tints, name, exe) {
             return Some(config::color(
                 hex,
                 slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5),
@@ -3761,11 +3840,11 @@ impl App {
     }
 
     /// Opens the color dialog for one app's line icon.
-    fn pick_line_tint(&self, name: &str, icon: Option<Image>) {
+    fn pick_line_tint(&self, name: &str, exe: &str, icon: Option<Image>) {
         let current = {
             let (_, accent) = self.colors();
             let st = self.state.borrow();
-            self.line_tint(&st.cfg, name, icon.as_ref())
+            self.line_tint(&st.cfg, name, exe, icon.as_ref())
                 .unwrap_or_else(|| line_color(&st.cfg, accent))
         };
         let picked = colorpick::pick(
@@ -3773,22 +3852,18 @@ impl App {
             (current.red(), current.green(), current.blue()),
         );
         if let Some((r, g, b)) = picked {
-            self.set_line_tint(name, Some(style::hex(slint::Color::from_rgb_u8(r, g, b))));
+            self.set_line_tint(
+                name,
+                exe,
+                Some(style::hex(slint::Color::from_rgb_u8(r, g, b))),
+            );
         }
     }
 
-    fn set_line_tint(&self, name: &str, hex: Option<String>) {
+    fn set_line_tint(&self, name: &str, exe: &str, hex: Option<String>) {
         {
             let mut st = self.state.borrow_mut();
-            let key = name.to_lowercase();
-            match hex {
-                Some(h) => {
-                    st.cfg.line_tints.insert(key, h);
-                }
-                None => {
-                    st.cfg.line_tints.remove(&key);
-                }
-            }
+            set_app_setting(&mut st.cfg.line_tints, name, exe, hex);
             st.cfg.save();
             st.signature.clear();
         }
@@ -3802,12 +3877,8 @@ impl App {
         }
     }
 
-    fn has_line_tint(&self, name: &str) -> bool {
-        self.state
-            .borrow()
-            .cfg
-            .line_tints
-            .contains_key(&name.to_lowercase())
+    fn has_line_tint(&self, name: &str, exe: &str) -> bool {
+        app_setting(&self.state.borrow().cfg.line_tints, name, exe).is_some()
     }
 }
 
@@ -3958,5 +4029,43 @@ impl App {
             .on_resize_drag(|| with_app(|a| a.resize_launcher_drag()));
         self.launcher
             .on_resize_end(|| with_app(|a| a.resize_launcher_end()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_settings_match_across_names() {
+        let mut map = BTreeMap::new();
+        // Old configs saved by name, as the bar names it.
+        map.insert("epicgameslauncher".to_string(), "brand-epic".to_string());
+        let exe = r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe";
+        assert_eq!(
+            app_setting(&map, "Epic Games Launcher", exe).map(String::as_str),
+            Some("brand-epic")
+        );
+        // Setting it again from All apps replaces the old copy, keyed by program.
+        set_app_setting(&mut map, "Epic Games Launcher", exe, Some("rocket".into()));
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            app_setting(&map, "EpicGamesLauncher", exe).map(String::as_str),
+            Some("rocket")
+        );
+        set_app_setting(&mut map, "EpicGamesLauncher", exe, None);
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn web_apps_go_by_name() {
+        let mut map = BTreeMap::new();
+        let proxy = r"C:\Users\x\AppData\Local\Vivaldi\Application\vivaldi_proxy.exe";
+        set_app_setting(&mut map, "Envelop", proxy, Some("seedling".into()));
+        assert_eq!(
+            app_setting(&map, "Envelop", proxy).map(String::as_str),
+            Some("seedling")
+        );
+        assert_eq!(app_setting(&map, "Other Web App", proxy), None);
     }
 }

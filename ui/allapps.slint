@@ -1,4 +1,4 @@
-import { LaunchItem, AppIcon, SearchBox } from "common.slint";
+import { LaunchItem, AppIcon, SearchBox, ScrollBar } from "common.slint";
 
 // Every installed app in a big grid.
 export component AllApps inherits Window {
@@ -83,8 +83,19 @@ export component AllApps inherits Window {
                 }
             }
 
-            Flickable {
-                vertical-stretch: 1;
+            Rectangle {
+              vertical-stretch: 1;
+              ScrollBar {
+                x: parent.width + 6px;
+                height: parent.height;
+                accent: root.accent;
+                visible-height: flick.height;
+                content-height: flick.content-height;
+                viewport-y <=> flick.content-y;
+              }
+              flick := Flickable {
+                width: parent.width;
+                height: parent.height;
                 content-height: Math.ceil(root.apps.length / root.cols) * root.cell-h;
                 for item[i] in root.apps: Rectangle {
                     x: Math.mod(i, root.cols) * root.cell-w;
@@ -120,6 +131,7 @@ export component AllApps inherits Window {
                         }
                     }
                 }
+              }
             }
         }
     }

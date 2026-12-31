@@ -1,4 +1,4 @@
-import { SearchBox, IconButton } from "common.slint";
+import { SearchBox, IconButton, ScrollBar } from "common.slint";
 
 export struct PickIcon {
     name: string,
@@ -105,8 +105,19 @@ export component IconPicker inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if root.status == "": Flickable {
+            if root.status == "": Rectangle {
                 vertical-stretch: 1;
+                ScrollBar {
+                    x: parent.width + 6px;
+                    height: parent.height;
+                    accent: root.accent;
+                    visible-height: flick.height;
+                    content-height: flick.content-height;
+                    viewport-y <=> flick.content-y;
+                }
+                flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
                 content-height: Math.ceil(root.icons.length / root.columns) * root.cell;
                 for icon[i] in root.icons: Rectangle {
                     x: Math.mod(i, root.columns) * root.cell;
@@ -143,6 +154,7 @@ export component IconPicker inherits Window {
                         }
                     }
                 }
+            }
             }
 
             // Footer: the hovered icon's name, and the two other choices.

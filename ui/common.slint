@@ -301,3 +301,56 @@ export global Icons {
 }
 
 export { TextButton, IconButton }
+
+// A slim scrollbar for a Flickable: bind viewport-y both ways and pass the
+// Flickable's visible and content heights. Drag the thumb, or click the track
+// to jump there. Hidden when everything fits.
+export component ScrollBar inherits Rectangle {
+    in property <length> visible-height;
+    in property <length> content-height;
+    in-out property <length> viewport-y;
+    in property <color> accent: #F5A524;
+    width: 12px;
+
+    property <length> max-scroll: max(0px, root.content-height - root.visible-height);
+    property <length> thumb-h: root.max-scroll > 0px
+        ? max(36px, root.height * root.visible-height / root.content-height)
+        : 0px;
+    property <length> room: max(1px, root.height - root.thumb-h);
+    property <length> thumb-y: root.max-scroll > 0px
+        ? (-root.viewport-y / root.max-scroll) * root.room
+        : 0px;
+    property <length> grab;
+    visible: root.max-scroll > 0px;
+
+    function scroll-to(mouse: length) {
+        root.viewport-y = -clamp((mouse - root.grab) / root.room * root.max-scroll, 0px, root.max-scroll);
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.thumb-y;
+        width: (ta.has-hover || ta.pressed) ? 8px : 5px;
+        height: root.thumb-h;
+        border-radius: self.width / 2;
+        background: ta.pressed ? root.accent : (ta.has-hover ? #ffffff8c : #ffffff40);
+        animate width { duration: 120ms; }
+    }
+    ta := TouchArea {
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                if (self.mouse-y >= root.thumb-y && self.mouse-y < root.thumb-y + root.thumb-h) {
+                    root.grab = self.mouse-y - root.thumb-y;
+                } else {
+                    root.grab = root.thumb-h / 2;
+                    root.scroll-to(self.mouse-y);
+                }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(self.mouse-y);
+            }
+        }
+    }
+}

@@ -234,6 +234,50 @@ pub fn under(x: i32, y: i32) -> (u32, bool) {
     }
 }
 
+/// True if `pid` is `owner` or one of its helper processes. Steam, for one,
+/// draws its tray menu in steamwebhelper.exe, a child of steam.exe.
+pub fn in_family(pid: u32, owner: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    if pid == 0 || owner == 0 {
+        return false;
+    }
+    if pid == owner {
+        return true;
+    }
+    let mut parents = std::collections::HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                parents.insert(e.th32ProcessID, e.th32ParentProcessID);
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    let mut cur = pid;
+    for _ in 0..6 {
+        match parents.get(&cur) {
+            Some(&p) if p == owner => return true,
+            Some(&p) if p != 0 && p != cur => cur = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Process of the foreground window.
 pub fn foreground_pid() -> u32 {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
