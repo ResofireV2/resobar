@@ -8,6 +8,7 @@ mod config;
 mod iconify;
 mod lineicons;
 mod style;
+mod themes;
 mod tone;
 mod traydata;
 #[cfg(windows)]

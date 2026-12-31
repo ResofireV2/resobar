@@ -1,6 +1,72 @@
 import { Glyph, StartGlyph, TileShape, Swatch, IconButton, Icons } from "common.slint";
 import { Slider, Segment, ChoiceBox, SwatchDot } from "controls.slint";
 
+// One theme in the gallery: enough to draw a small preview of its bar.
+export struct ThemeCard {
+    name: string,
+    bar: color,
+    accent: color,
+    // Text and icon color on that bar.
+    ink: color,
+    dock: bool,
+    // Tile shape: none, or a button behind each icon.
+    bare: bool,
+    // Tiles filled with app colors.
+    filled: bool,
+    glass: bool,
+    selected: bool,
+}
+
+component ThemePreview inherits Rectangle {
+    in property <ThemeCard> theme;
+    property <[color]> app-colors: [#FF5D8F, #4EA8FF, #3DDC97, #B57BFF, #FF8C42];
+    border-radius: 10px;
+    clip: true;
+    background: @linear-gradient(160deg, #2B3A67 0%, #5B3A6E 60%, #C26B6B 100%);
+    // Soft shapes behind, so a see-through bar shows something.
+    Rectangle { x: 18px; y: 14px; width: 54px; height: 54px; border-radius: 27px; background: #FFB27A99; }
+    Rectangle { x: parent.width - 80px; y: 6px; width: 70px; height: 70px; border-radius: 35px; background: #6FD6C499; }
+
+    property <length> bar-h: 30px;
+    property <length> bar-w: root.theme.dock ? 160px : root.width;
+    bar := Rectangle {
+        x: (root.width - root.bar-w) / 2;
+        y: root.height - root.bar-h - (root.theme.dock ? 8px : 0px);
+        width: root.bar-w;
+        height: root.bar-h;
+        border-radius: root.theme.dock ? 12px : 0px;
+        background: root.theme.bar.with-alpha(root.theme.glass ? 0.55 : 1.0);
+        border-width: root.theme.dock ? 1px : 0px;
+        border-color: root.theme.filled ? root.theme.accent : #ffffff22;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 5px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Rectangle {
+                width: 18px;
+                border-radius: 5px;
+                background: root.theme.bare ? transparent : root.theme.accent.with-alpha(0.25);
+                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.theme.accent; }
+            }
+            for c[i] in root.app-colors: Rectangle {
+                width: 18px;
+                border-radius: 5px;
+                background: root.theme.filled ? c : (root.theme.bare ? transparent : root.theme.ink.with-alpha(0.12));
+                border-width: root.theme.bare || root.theme.filled ? 0px : 1px;
+                border-color: root.theme.ink.with-alpha(0.15);
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    border-width: 1.5px;
+                    border-color: root.theme.filled ? #ffffff : root.theme.ink;
+                }
+            }
+        }
+    }
+}
+
 // An on/off row with a switch.
 component ToggleRow inherits Rectangle {
     in property <string> label;
@@ -48,7 +114,10 @@ export component Appearance inherits Window {
 
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
-    in property <int> tab; // 0 = Icons, 1 = Colors, 2 = Layout, 3 = Bar
+    in property <int> tab; // 0 = Icons, 1 = Colors, 2 = Layout, 3 = Bar, 4 = Themes
+    // Themes tab
+    in property <[ThemeCard]> themes;
+    callback pick-theme(int);
     // Bar tab
     in property <int> bar-style-index; // 0 full-width bar, 1 floating dock
     in property <int> blur-index; // 0 off, 1 light, 2 strong
@@ -161,6 +230,7 @@ export component Appearance inherits Window {
                 HorizontalLayout {
                     padding: 4px;
                     spacing: 4px;
+                    Segment { horizontal-stretch: 1; label: "Themes"; selected: root.tab == 4; accent: root.accent; clicked => { root.pick-tab(4); } }
                     Segment { horizontal-stretch: 1; label: "Icons"; selected: root.tab == 0; accent: root.accent; clicked => { root.pick-tab(0); } }
                     Segment { horizontal-stretch: 1; label: "Layout"; selected: root.tab == 2; accent: root.accent; clicked => { root.pick-tab(2); } }
                     Segment { horizontal-stretch: 1; label: "Bar"; selected: root.tab == 3; accent: root.accent; clicked => { root.pick-tab(3); } }
@@ -170,6 +240,45 @@ export component Appearance inherits Window {
 
             Rectangle {
                 vertical-stretch: 1;
+
+                // ---- Themes tab
+                if root.tab == 4: VerticalLayout {
+                  alignment: start;
+                  Rectangle {
+                    property <length> card-w: (self.width - 12px) / 2;
+                    property <length> card-h: 128px;
+                    height: Math.ceil(root.themes.length / 2) * (self.card-h + 12px);
+                    for t[i] in root.themes: Rectangle {
+                        x: Math.mod(i, 2) * (parent.card-w + 12px);
+                        y: Math.floor(i / 2) * (parent.card-h + 12px);
+                        width: parent.card-w;
+                        height: parent.card-h;
+                        border-radius: 14px;
+                        background: t.selected ? root.accent.with-alpha(0.1) : (tta.has-hover ? #ffffff0d : #ffffff06);
+                        border-width: t.selected ? 2px : 1px;
+                        border-color: t.selected ? root.accent : #ffffff1a;
+                        ThemePreview {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: 84px;
+                            theme: t;
+                        }
+                        Text {
+                            x: 12px;
+                            y: 98px;
+                            text: t.name;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: #E8ECF5;
+                        }
+                        tta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick-theme(i); }
+                        }
+                    }
+                  }
+                }
 
                 // ---- Icons tab
                 if root.tab == 0: VerticalLayout {

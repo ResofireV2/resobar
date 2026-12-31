@@ -49,6 +49,11 @@ component AppTile inherits Rectangle {
     property <bool> bare: root.shape == "none";
     // Hover effect: lift, grow, highlight or none.
     in property <string> hover-effect: "lift";
+    // On a light bar: dark backdrops and indicators.
+    in property <bool> light;
+    // Tile filled with the app's own color, icon in white.
+    in property <bool> app-fill;
+    property <bool> filled: root.app-fill && item.has-line-tint;
     // Magnify on hover: this tile's size factor (1 = normal), set by the bar.
     in property <float> magnify-k: 1.0;
     in property <bool> magnifying;
@@ -81,7 +86,7 @@ component AppTile inherits Rectangle {
             width: root.tile;
             height: root.tile;
             border-radius: root.tile * 0.28;
-            background: #ffffff16;
+            background: root.light ? #0000000f : #ffffff16;
         }
         tile-box := TileShape {
             // Grow resizes the tile itself (the software renderer can't scale).
@@ -90,10 +95,12 @@ component AppTile inherits Rectangle {
             shape: root.shape;
             size: root.t;
             fill: item.attention ? root.attention-color.with-alpha(0.37)
+                : root.filled ? (root.glow ? item.line-tint.brighter(0.15) : item.line-tint)
                 : (root.glow || root.dragging ? #ffffff26
                 : (item.focused ? #ffffff1c
                 : (root.brighten ? #ffffff18 : #ffffff0d)));
             edge: item.attention ? root.attention-color
+                : root.filled ? (item.focused || root.glow ? root.accent : item.line-tint.darker(0.2))
                 : (root.dragging ? root.accent.with-alpha(0.8)
                 : (root.glow ? root.accent.with-alpha(0.75)
                 : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a)));
@@ -105,7 +112,7 @@ component AppTile inherits Rectangle {
                 viewbox-height: 24;
                 commands: item.line;
                 fill: transparent;
-                stroke: item.has-line-tint ? item.line-tint : root.line-color;
+                stroke: root.filled ? #FFFFFF : (item.has-line-tint ? item.line-tint : root.line-color);
                 stroke-width: root.t * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
                 stroke-line-cap: round;
                 stroke-line-join: round;
@@ -127,7 +134,7 @@ component AppTile inherits Rectangle {
                 text: item.letter;
                 font-size: root.t * 0.4;
                 font-weight: 700;
-                color: #E8ECF5;
+                color: root.light && !root.filled ? #26272C : #E8ECF5;
             }
         }
 
@@ -139,7 +146,7 @@ component AppTile inherits Rectangle {
             width: item.attention || item.focused ? 22px : (item.running ? 8px : 0px);
             x: (root.tile - self.width) / 2;
             border-radius: 1.5px;
-            background: item.attention ? root.attention-color : (item.focused ? root.accent : #E8ECF5b0);
+            background: item.attention ? root.attention-color : (item.focused ? root.accent : (root.light ? #26272Cb0 : #E8ECF5b0));
             opacity: root.dragging ? 0 : 1;
             animate width { duration: 180ms; easing: ease-out; }
         }
@@ -189,6 +196,7 @@ component StartButton inherits Rectangle {
     callback clicked();
     callback tip(string, length, length, bool);
     in property <string> hover-effect: "lift";
+    in property <bool> light;
     property <bool> hot: ta.has-hover && root.hover-effect != "none";
 
     width: tile;
@@ -209,7 +217,7 @@ component StartButton inherits Rectangle {
         width: root.t;
         height: root.t;
         border-radius: root.t * 0.28;
-        background: root.open ? root.accent.with-alpha(0.18) : #ffffff16;
+        background: root.open ? root.accent.with-alpha(0.18) : (root.light ? #0000000f : #ffffff16);
     }
 
     TileShape {
@@ -244,6 +252,7 @@ component TrayButton inherits Rectangle {
     in property <string> overlay;
     in property <color> ink: #C9D1E3;
     in property <color> overlay-color: #FF8A73;
+    in property <bool> light;
     in property <string> tooltip;
     callback clicked();
     callback scrolled(length);
@@ -252,7 +261,7 @@ component TrayButton inherits Rectangle {
     width: 40px;
     height: 40px;
     border-radius: 11px;
-    background: ta.has-hover ? #ffffff14 : transparent;
+    background: ta.has-hover ? (root.light ? #0000000f : #ffffff14) : transparent;
 
     Path {
         width: 24px;
@@ -301,6 +310,15 @@ export component Bar inherits Window {
     in property <color> attention-color: #FF8A4C;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
+    // Text and tray icon color: light on dark bars, dark on light ones.
+    in property <bool> light;
+    property <color> ink: root.light ? #26272C : #E8ECF5;
+    property <color> ink-soft: root.light ? #5A5D66 : #A4ADC2;
+    property <color> ink-tray: root.light ? #3A3D45 : #C9D1E3;
+    // Each app's tile filled with its own color (icons drawn white on it).
+    in property <bool> tile-app-color;
+    // Text on the accent color (badges): dark on a light accent, white on a dark one.
+    in property <color> accent-ink: #1A1206;
     // Floating dock (sized to its contents, rounded) instead of the full-width bar.
     in property <bool> dock;
     // How solid the bar's color is: 1 = solid, lower = see-through (blur behind).
@@ -444,6 +462,9 @@ export component Bar inherits Window {
         : (root.start-pos == 1 ? root.row-left : root.row-left + root.apps.length * (root.tile + root.gap));
 
     if root.start-pos == 0: StartButton {
+
+
+        light: root.light;
         x: 14px;
         y: 0;
         tile: root.tile;
@@ -466,6 +487,9 @@ export component Bar inherits Window {
         alignment: start;
 
         if root.start-pos == 1: StartButton {
+
+
+            light: root.light;
             tile: root.tile;
             shape: root.shape;
             accent: root.accent;
@@ -479,6 +503,8 @@ export component Bar inherits Window {
 
         for item[i] in root.apps: AppTile {
             item: item;
+            light: root.light;
+            app-fill: root.tile-app-color;
             tile: root.tile;
             shape: root.shape;
             accent: root.accent;
@@ -524,6 +550,9 @@ export component Bar inherits Window {
         }
 
         if root.start-pos == 2: StartButton {
+
+
+            light: root.light;
             tile: root.tile;
             shape: root.shape;
             accent: root.accent;
@@ -590,13 +619,13 @@ export component Bar inherits Window {
                             text: root.media-title;
                             font-size: 13px;
                             font-weight: 600;
-                            color: #E8ECF5;
+                            color: root.ink;
                             overflow: elide;
                         }
                         if root.media-artist != "": Text {
                             text: root.media-artist;
                             font-size: 11.5px;
-                            color: #A4ADC2;
+                            color: root.ink-soft;
                             overflow: elide;
                         }
                     }
@@ -655,7 +684,7 @@ export component Bar inherits Window {
                     viewbox-width: 24;
                     viewbox-height: 24;
                     commands: "M6 15l6-6 6 6";
-                    stroke: #C9D1E3;
+                    stroke: root.ink-tray;
                     stroke-width: 2.2px;
                     fill: transparent;
                 }
@@ -670,7 +699,7 @@ export component Bar inherits Window {
                         text: root.tray-count;
                         font-size: 11px;
                         font-weight: 700;
-                        color: #1A1206;
+                        color: root.accent-ink;
                     }
                 }
                 tta := TouchArea {
@@ -684,6 +713,8 @@ export component Bar inherits Window {
             Rectangle { width: 4px; }
 
             if root.eject-visible: TrayButton {
+                light: root.light;
+                ink: root.ink-tray;
                 y: (root.height - self.height) / 2;
                 // Eject
                 commands: "M12 5l7 8H5zM5 18h14";
@@ -692,10 +723,11 @@ export component Bar inherits Window {
                 tip(t, x, y, on) => { root.tip(t, x, y, on); }
             }
             TrayButton {
+                light: root.light;
                 y: (root.height - self.height) / 2;
                 // Ethernet jack
                 commands: "M4 5h16v14H4zM8 19v-5h2v-2h4v2h2v5";
-                ink: root.net-state == 2 ? #C9D1E3 : #8B94AA;
+                ink: root.net-state == 2 ? root.ink-tray : root.ink-soft;
                 overlay: root.net-state == 0 ? "M4 4L20 20" : (root.net-state == 1 ? "M19 14v4M19 21h.01" : "");
                 overlay-color: root.net-state == 0 ? #FF8A73 : #FFB54D;
                 tooltip: root.net-state == 2 ? "Connected" : (root.net-state == 1 ? "No internet access" : "Not connected");
@@ -703,6 +735,8 @@ export component Bar inherits Window {
                 tip(t, x, y, on) => { root.tip(t, x, y, on); }
             }
             TrayButton {
+                light: root.light;
+                ink: root.ink-tray;
                 y: (root.height - self.height) / 2;
                 commands: root.muted || root.volume < 0.01
                     ? (root.audio-kind == "headphones" ? "M4 15a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 15v-3a8 8 0 0 1 11.5-7.2"
@@ -738,13 +772,13 @@ export component Bar inherits Window {
                             text: root.time-text;
                             font-size: 14px;
                             font-weight: 600;
-                            color: #E8ECF5;
+                            color: root.ink;
                             horizontal-alignment: right;
                         }
                         Text {
                             text: root.date-text;
                             font-size: 12px;
-                            color: #A4ADC2;
+                            color: root.ink-soft;
                             horizontal-alignment: right;
                         }
                     }

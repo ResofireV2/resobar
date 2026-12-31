@@ -61,6 +61,8 @@ pub struct Config {
     pub auto_hide: bool,
     /// Icons swell under the pointer, neighbors a little.
     pub magnify: bool,
+    /// Tile color: default, or app (each tile filled with its app's color).
+    pub tile_color: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -126,6 +128,7 @@ impl Default for Config {
             blur: "off".into(),
             auto_hide: false,
             magnify: false,
+            tile_color: "default".into(),
             clock_24h: false,
             windows_key: true,
             system_tray: true,

@@ -28,8 +28,8 @@ use crate::win::{
 };
 use crate::{
     AllApps, AppItem, Appearance, AudioApp, AudioDevice, Bar, IconPicker, LaunchItem, Launcher,
-    MediaPopup, MenuItem, MenuWin, PickIcon, Swatch, TipWin, TrayEntry, TrayPopup, VolumePopup,
-    WinEntry, WindowList,
+    MediaPopup, MenuItem, MenuWin, PickIcon, Swatch, ThemeCard, TipWin, TrayEntry, TrayPopup,
+    VolumePopup, WinEntry, WindowList,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -820,7 +820,12 @@ impl App {
 
     fn apply_colors(&self) {
         let (bar_color, accent) = self.colors();
-        let panel = lighten(bar_color, 0.035);
+        // Popups are drawn for dark backgrounds; under a light bar they stay dark.
+        let panel = if crate::themes::is_light(bar_color) {
+            slint::Color::from_rgb_u8(0x18, 0x1B, 0x22)
+        } else {
+            lighten(bar_color, 0.035)
+        };
         let st = self.state.borrow();
         let cfg = &st.cfg;
         // Icons are recolored in Rust (tone-mapped), not by the UI.
@@ -834,6 +839,13 @@ impl App {
         self.bar.set_icon_tint(tint);
         self.bar.set_accent(accent);
         self.bar.set_bar_color(bar_color);
+        self.bar.set_light(crate::themes::is_light(bar_color));
+        self.bar.set_tile_app_color(cfg.tile_color == "app");
+        self.bar.set_accent_ink(if crate::themes::is_light(accent) {
+            slint::Color::from_rgb_u8(0x1A, 0x12, 0x06)
+        } else {
+            slint::Color::from_rgb_u8(0xFF, 0xFF, 0xFF)
+        });
         self.bar
             .set_start_glyph(style::glyph(&cfg.start_icon, accent));
         self.bar.set_start_turn(style::start_turn(&cfg.start_icon));
@@ -2349,6 +2361,38 @@ impl App {
 
 impl App {
     /// Changes the config, saves it and restyles everything.
+    /// Switches to a theme. The first time you leave a look of your own,
+    /// it's kept as "My look" so you can come back to it.
+    fn apply_theme(&self, i: usize) {
+        let list = theme_list();
+        let Some((_, look)) = list.get(i).cloned() else {
+            return;
+        };
+        let current = crate::themes::Look::from(&self.state.borrow().cfg);
+        if !list.iter().any(|(_, l)| *l == current) {
+            crate::themes::save_my_look(&current);
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            look.apply(&mut st.cfg);
+            st.cfg.save();
+            st.icons.clear();
+            st.signature.clear();
+        }
+        self.toned.borrow_mut().clear();
+        self.app_colors.borrow_mut().clear();
+        self.last_tone.set(None);
+        shell::set_bar_height(bar_height(&self.state.borrow().cfg));
+        self.apply_style();
+        self.refresh();
+        self.fill_appearance();
+        // Blur needs the GPU renderer, picked at startup: start again with it.
+        if look.blur != "off" && !GPU.load(Ordering::SeqCst) {
+            RESTART.store(true, Ordering::SeqCst);
+            let _ = slint::quit_event_loop();
+        }
+    }
+
     fn change(&self, f: impl FnOnce(&mut Config)) {
         {
             let mut st = self.state.borrow_mut();
@@ -2382,6 +2426,34 @@ impl App {
         let cfg = &st.cfg;
         let ui = &self.appearance;
         ui.set_tab(self.appearance_tab.get());
+        let current = crate::themes::Look::from(cfg);
+        let cards: Vec<ThemeCard> = theme_list()
+            .iter()
+            .map(|(name, look)| {
+                let bar =
+                    config::color(&look.bar_color, slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E));
+                let light = crate::themes::is_light(bar);
+                ThemeCard {
+                    name: name.clone().into(),
+                    bar,
+                    accent: config::color(
+                        &look.accent,
+                        slint::Color::from_rgb_u8(0xF5, 0xA5, 0x24),
+                    ),
+                    ink: if light {
+                        slint::Color::from_rgb_u8(0x26, 0x27, 0x2C)
+                    } else {
+                        slint::Color::from_rgb_u8(0xE8, 0xEC, 0xF5)
+                    },
+                    dock: look.bar_style == "dock",
+                    bare: look.shape == "none",
+                    filled: look.tile_color == "app",
+                    glass: look.blur != "off",
+                    selected: *look == current,
+                }
+            })
+            .collect();
+        ui.set_themes(ModelRc::new(VecModel::from(cards)));
         ui.set_bar_style_index(if cfg.bar_style == "dock" { 1 } else { 0 });
         ui.set_blur_index(match cfg.blur.as_str() {
             "light" => 1,
@@ -2556,6 +2628,7 @@ impl App {
                 a.change(|c| c.hover_effect = id.into());
             })
         });
+        ui.on_pick_theme(|i| with_app(|a| a.apply_theme(i as usize)));
         ui.on_pick_bar_style(|i| {
             with_app(|a| a.change(|c| c.bar_style = if i == 1 { "dock" } else { "bar" }.into()))
         });
@@ -3714,6 +3787,18 @@ fn online_icon(cfg: &Config, name: &str, exe: &str, color: slint::Color) -> Opti
     }
     let id = app_setting(&cfg.line_icons, name, exe)?;
     crate::iconify::image(id, color)
+}
+
+/// The theme gallery: your own look first (once saved), then the built-ins.
+fn theme_list() -> Vec<(String, crate::themes::Look)> {
+    let mut v = Vec::new();
+    if let Some(mine) = crate::themes::my_look() {
+        v.push(("My look".to_string(), mine));
+    }
+    for t in crate::themes::builtins() {
+        v.push((t.name.to_string(), t.look));
+    }
+    v
 }
 
 fn kind_name(k: audio::Kind) -> &'static str {
