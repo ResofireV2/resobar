@@ -26,9 +26,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsWindowVisible, IsZoomed, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPIF_SENDCHANGE,
-    SPI_SETWORKAREA, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOW, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPI_SETWORKAREA, STYLESTRUCT,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -228,6 +229,15 @@ const EDGE_STRIP: i32 = 2;
 /// Switches between the full-width bar and the floating dock, and auto-hide
 /// on or off.
 pub fn set_layout(dock: bool, auto_hide: bool) {
+    log_layout(format!(
+        "style {}{}",
+        if dock {
+            "floating dock"
+        } else {
+            "full-width bar"
+        },
+        if auto_hide { ", auto-hide" } else { "" }
+    ));
     DOCK.store(dock, Ordering::SeqCst);
     AUTO_HIDE.store(auto_hide, Ordering::SeqCst);
     REVEAL.store(1000, Ordering::SeqCst);
@@ -237,8 +247,60 @@ pub fn set_layout(dock: bool, auto_hide: bool) {
 /// The dock's contents changed width.
 pub fn set_dock_width(width_logical: f32) {
     let w = width_logical.round().max(100.0) as u32;
-    if DOCK_W.swap(w, Ordering::SeqCst) != w && DOCK.load(Ordering::SeqCst) {
-        place_window();
+    if DOCK_W.load(Ordering::SeqCst) == w {
+        return;
+    }
+    if !DOCK.load(Ordering::SeqCst) {
+        DOCK_W.store(w, Ordering::SeqCst);
+        return;
+    }
+    // A width that keeps flipping (a layout feeding back into itself) must
+    // not keep the bar busy resizing: hold still and note it.
+    if !burst_ok(&DOCK_BURST, 10) {
+        return;
+    }
+    DOCK_W.store(w, Ordering::SeqCst);
+    place_window();
+}
+
+/// Recent times something happened, to catch runaway repeats.
+static DOCK_BURST: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+static AREA_BURST: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+
+/// False once `limit` events have happened within two seconds (and logs it once).
+fn burst_ok(times: &std::sync::Mutex<Vec<std::time::Instant>>, limit: usize) -> bool {
+    let now = std::time::Instant::now();
+    let Ok(mut t) = times.lock() else { return true };
+    t.retain(|x| now.duration_since(*x) < std::time::Duration::from_secs(2));
+    if t.len() >= limit {
+        if t.len() == limit {
+            t.push(now);
+            drop(t);
+            log_layout("stopped a runaway repeat (held for 2 seconds)".into());
+        }
+        return false;
+    }
+    t.push(now);
+    true
+}
+
+fn work_area_change_allowed() -> bool {
+    burst_ok(&AREA_BURST, 6)
+}
+
+static LAYOUT_LOG: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Recent bar moves and usable-area changes, for the diagnostics file.
+fn log_layout(line: String) {
+    if let Ok(mut l) = LAYOUT_LOG.lock() {
+        if l.len() >= 40 {
+            l.pop_front();
+        }
+        l.push_back(format!(
+            "{} {line}",
+            chrono::Local::now().format("%H:%M:%S%.3f")
+        ));
     }
 }
 
@@ -418,13 +480,18 @@ pub fn layout_report() -> String {
         };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let f = |r: RECT| format!("{},{} - {},{}", r.left, r.top, r.right, r.bottom);
+        let log = LAYOUT_LOG
+            .lock()
+            .map(|l| l.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
         format!(
-            "monitor {}\nwork area {}\nbar {}\nbar height (logical) {}\ndpi {}\n",
+            "monitor {}\nwork area {}\nbar {}\nbar height (logical) {}\ndpi {}\nrecent changes:\n{}\n",
             f(info.rcMonitor),
             f(info.rcWork),
             f(bar),
             BAR_HEIGHT_LOGICAL.load(Ordering::SeqCst),
-            GetDpiForWindow(hwnd)
+            GetDpiForWindow(hwnd),
+            log
         )
     }
 }
@@ -462,12 +529,27 @@ pub fn fit_work_area() {
         if info.rcWork == want || reserve_top <= m.top {
             return;
         }
+        if !work_area_change_allowed() {
+            return;
+        }
+        log_layout(format!(
+            "usable area bottom {} -> {}",
+            info.rcWork.bottom, want.bottom
+        ));
         let mut area = want;
         let _ = SystemParametersInfoW(
             SPI_SETWORKAREA,
             0,
             Some(&mut area as *mut RECT as *mut _),
-            SPIF_SENDCHANGE,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        // Tell everyone without waiting on them: a busy or hung app must
+        // never hold up the bar.
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendNotifyMessageW(
+            windows::Win32::UI::WindowsAndMessaging::HWND_BROADCAST,
+            windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE,
+            WPARAM(SPI_SETWORKAREA.0 as usize),
+            LPARAM(0),
         );
         refit_maximized(want);
     }
@@ -486,6 +568,8 @@ fn refit_maximized(area: RECT) {
                 // Maximized windows hang a few pixels past the area on each side
                 // (their invisible resize borders); keep that overhang.
                 let pad = (area.left - r.left).max(0);
+                // Async: the app resizes in its own time, so a busy one
+                // (a big browser window) can't freeze the bar.
                 let _ = SetWindowPos(
                     h,
                     None,
@@ -493,7 +577,9 @@ fn refit_maximized(area: RECT) {
                     area.top - pad,
                     area.right - area.left + pad * 2,
                     area.bottom - area.top + pad * 2,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_ASYNCWINDOWPOS,
                 );
             }
         }

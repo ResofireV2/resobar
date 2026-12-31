@@ -527,7 +527,27 @@ fn restore() {
     if TOOK_OVER.swap(false, Ordering::SeqCst) {
         shell::release_appbar();
         shell::restore_windows_taskbar(PREV_STATE.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(session_file());
     }
+}
+
+/// While Resobar runs, this file holds how the Windows taskbar was set before
+/// (auto-hide or not). It's removed when the taskbar is handed back.
+fn session_file() -> std::path::PathBuf {
+    config::dir().join("taskbar-state")
+}
+
+/// The Windows taskbar's own setting to put back on exit. If the last run
+/// never handed it back (ended from Task Manager, power cut), the taskbar is
+/// still in Resobar's auto-hide, so the setting saved then is the real one.
+fn remember_taskbar_state(now: u32) -> u32 {
+    let saved = std::fs::read_to_string(session_file())
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    let state = saved.unwrap_or(now);
+    let _ = std::fs::create_dir_all(config::dir());
+    let _ = std::fs::write(session_file(), state.to_string());
+    state
 }
 
 /// A window's native handle, once Windows has created it.
@@ -598,13 +618,17 @@ impl App {
         popup::set_deactivate_handler(|lost, gained| with_app(|a| a.on_deactivate(lost, gained)));
 
         // Take over from the Windows taskbar. From here on, every way out restores it.
-        PREV_STATE.store(shell::hide_windows_taskbar(), Ordering::SeqCst);
+        let now = shell::hide_windows_taskbar();
+        PREV_STATE.store(remember_taskbar_state(now), Ordering::SeqCst);
         TOOK_OVER.store(true, Ordering::SeqCst);
         watchdog::spawn(PREV_STATE.load(Ordering::SeqCst));
         let height = bar_height(&self.state.borrow().cfg);
         shell::become_appbar(HWND(bar as *mut _), height);
         shell::on_bar_hover(|on| with_app(|a| a.bar_hover(on)));
-        self.bar.on_dock_resized(shell::set_dock_width);
+        // After this layout pass, never in the middle of one.
+        self.bar.on_dock_resized(|w| {
+            let _ = slint::invoke_from_event_loop(move || shell::set_dock_width(w));
+        });
         self.apply_bar_mode();
 
         self.fill_missing_app_ids();

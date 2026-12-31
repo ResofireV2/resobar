@@ -201,12 +201,23 @@ component StartButton inherits Rectangle {
         : (root.shape == "none" && root.open ? 3px : 6px);
     animate rest-y { duration: 150ms; easing: ease-out; }
 
+    // With no button drawn, hovering shows the same soft backdrop the app
+    // icons get (and the launcher being open, an accent one).
+    if root.shape == "none" && (root.hot || root.open): Rectangle {
+        x: (root.tile - root.t) / 2;
+        y: root.rest-y - (root.t - root.tile) / 2;
+        width: root.t;
+        height: root.t;
+        border-radius: root.t * 0.28;
+        background: root.open ? root.accent.with-alpha(0.18) : #ffffff16;
+    }
+
     TileShape {
         x: (root.tile - root.t) / 2;
         y: root.rest-y - (root.t - root.tile) / 2;
         shape: root.shape;
         size: root.t;
-        fill: root.open ? root.accent.with-alpha(0.26) : (root.hot ? root.accent.with-alpha(0.18) : #161C2C);
+        fill: root.open ? root.accent.with-alpha(0.26) : (root.hot ? root.accent.with-alpha(0.22) : #161C2C);
         edge: root.accent.with-alpha(root.hot || root.open ? 1.0 : 0.55);
         edge-width: 1.5px;
 
