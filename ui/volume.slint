@@ -1,25 +1,93 @@
 import { Slider } from "controls.slint";
 
-// Volume popup: mute button, slider, percentage.
+// An output device in the volume panel.
+export struct AudioDevice {
+    name: string,
+    detail: string,
+    // "speakers", "headphones" or "display"
+    kind: string,
+    on: bool,
+}
+
+// An app making sound, with its own volume.
+export struct AudioApp {
+    name: string,
+    icon: image,
+    has-icon: bool,
+    // Line icon path data (Line style), or "".
+    line: string,
+    letter: string,
+    volume: float,
+    muted: bool,
+}
+
+export global AudioGlyphs {
+    out property <string> speakers: "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9";
+    out property <string> headphones: "M4 15a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM15 15a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2zM4 15v-3a8 8 0 0 1 16 0v3";
+    out property <string> display: "M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM7 20h10M9 16v4M15 16v4";
+    out property <string> muted: "M4 9h4l5-4v14l-5-4H4zM16 9.5l5 5M21 9.5l-5 5";
+}
+
+component Glyph inherits Path {
+    in property <length> size: 20px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke-width: self.size / 24 * 1.8;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: #ffffff14;
+}
+
+component SectionLabel inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: #A4ADC2;
+}
+
+// Volume popup: master volume, output devices and per-app volume.
 export component VolumePopup inherits Window {
     title: "Resobar Volume";
     no-frame: true;
     always-on-top: true;
-    width: 340px;
-    height: 118px;
+    width: 380px;
+    height: root.needed-height;
     default-font-family: "Segoe UI Variable Text";
-
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
+    in property <color> line-color: #E8ECF5;
     in property <float> volume: 0.5;
     in property <bool> muted;
+    // The default output's kind, for the mute button's icon.
+    in property <string> kind: "speakers";
+    in property <[AudioDevice]> devices;
+    in property <[AudioApp]> apps;
     callback set-volume(float);
     callback tip(string, length, length, bool);
     callback toggle-mute();
+    callback pick-device(int);
+    callback set-app-volume(int, float);
+    callback toggle-app-mute(int);
     callback open-settings();
     callback dismiss();
-
     background: panel;
+
+    // Rust sizes the window to this.
+    out property <length> needed-height: 16px * 2
+        + 40px
+        + (root.devices.length > 1 ? 12px + 1px + 12px + 24px + root.devices.length * 52px : 0px)
+        + (root.apps.length > 0 ? 12px + 1px + 12px + 26px + root.apps.length * 40px : 0px)
+        + 12px + 20px;
+
+    function glyph-for(kind: string) -> string {
+        kind == "headphones" ? AudioGlyphs.headphones : (kind == "display" ? AudioGlyphs.display : AudioGlyphs.speakers)
+    }
 
     FocusScope {
         capture-key-pressed(ev) => {
@@ -30,23 +98,21 @@ export component VolumePopup inherits Window {
         }
         VerticalLayout {
             padding: 16px;
-            spacing: 10px;
+            spacing: 12px;
+            alignment: start;
+
+            // Master volume
             HorizontalLayout {
+                height: 40px;
                 spacing: 12px;
                 Rectangle {
                     width: 40px;
                     height: 40px;
                     border-radius: 11px;
                     background: root.muted ? root.accent.with-alpha(0.2) : (mta.has-hover ? #ffffff14 : #ffffff0a);
-                    Path {
-                        width: 20px;
-                        height: 20px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
+                    Glyph {
                         stroke: root.muted ? root.accent : #E8ECF5;
-                        stroke-width: 1.9px;
-                        fill: transparent;
-                        commands: root.muted ? "M4 9h4l5-4v14l-5-4H4zM16 9.5l5 5M21 9.5l-5 5" : "M4 9h4l5-4v14l-5-4H4zM16.5 10a2.5 2.5 0 0 1 0 4M18.5 7.5a6 6 0 0 1 0 9";
+                        commands: root.muted ? AudioGlyphs.muted : root.glyph-for(root.kind);
                     }
                     mta := TouchArea {
                         mouse-cursor: pointer;
@@ -64,8 +130,8 @@ export component VolumePopup inherits Window {
                     changed(v) => { root.set-volume(v); }
                 }
                 Text {
-                    width: 44px;
-                    text: Math.round(root.volume * 100) + "%";
+                    width: 52px;
+                    text: root.muted ? "Muted" : Math.round(root.volume * 100) + "%";
                     font-size: 14px;
                     font-weight: 600;
                     color: #E8ECF5;
@@ -73,12 +139,157 @@ export component VolumePopup inherits Window {
                     vertical-alignment: center;
                 }
             }
+
+            // Output devices (only when there's a choice)
+            if root.devices.length > 1: Divider { }
+            if root.devices.length > 1: VerticalLayout {
+                spacing: 0px;
+                SectionLabel {
+                    height: 24px;
+                    text: "Output";
+                    vertical-alignment: top;
+                }
+                for d[i] in root.devices: Rectangle {
+                    height: 52px;
+                    Rectangle {
+                        y: 2px;
+                        height: 48px;
+                        border-radius: 10px;
+                        background: d.on ? root.accent.with-alpha(0.12) : (dta.has-hover ? #ffffff0f : transparent);
+                        border-width: 1px;
+                        border-color: d.on ? root.accent.with-alpha(0.45) : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 12px;
+                            spacing: 12px;
+                            Rectangle {
+                                y: 7px;
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 9px;
+                                background: #ffffff0f;
+                                Glyph {
+                                    size: 18px;
+                                    stroke: d.on ? root.accent : #C9D0DE;
+                                    commands: root.glyph-for(d.kind);
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: d.name;
+                                    font-size: 14px;
+                                    font-weight: 500;
+                                    color: #E8ECF5;
+                                    overflow: elide;
+                                }
+                                if d.detail != "": Text {
+                                    text: d.detail;
+                                    font-size: 12px;
+                                    color: #8B94AA;
+                                    overflow: elide;
+                                }
+                            }
+                            if d.on: Glyph {
+                                y: 15px;
+                                size: 18px;
+                                stroke: root.accent;
+                                stroke-width: 2.2px;
+                                commands: "M5 12l5 5l10-10";
+                            }
+                        }
+                        dta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick-device(i); }
+                        }
+                    }
+                }
+            }
+
+            // Apps making sound
+            if root.apps.length > 0: Divider { }
+            if root.apps.length > 0: VerticalLayout {
+                spacing: 0px;
+                SectionLabel {
+                    height: 26px;
+                    text: "Apps";
+                    vertical-alignment: top;
+                }
+                for p[i] in root.apps: HorizontalLayout {
+                    height: 40px;
+                    spacing: 12px;
+                    Rectangle {
+                        y: 4px;
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 9px;
+                        background: p.muted ? root.accent.with-alpha(0.18) : (ata.has-hover ? #ffffff14 : #ffffff0a);
+                        if p.muted: Glyph {
+                            size: 17px;
+                            stroke: root.accent;
+                            commands: AudioGlyphs.muted;
+                        }
+                        if !p.muted && p.line != "": Glyph {
+                            size: 18px;
+                            stroke: root.line-color;
+                            commands: p.line;
+                        }
+                        if !p.muted && p.line == "" && p.has-icon: Image {
+                            width: 20px;
+                            height: 20px;
+                            source: p.icon;
+                            image-fit: contain;
+                        }
+                        if !p.muted && p.line == "" && !p.has-icon: Text {
+                            text: p.letter;
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #E8ECF5;
+                        }
+                        ata := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-app-mute(i); }
+                            changed has-hover => {
+                                root.tip((p.muted ? "Unmute " : "Mute ") + p.name, self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
+                            }
+                        }
+                    }
+                    Text {
+                        width: 96px;
+                        text: p.name;
+                        font-size: 13px;
+                        color: #C9D0DE;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Slider {
+                        y: 6px;
+                        horizontal-stretch: 1;
+                        accent: p.muted ? #8B94AA : root.accent;
+                        value: p.volume;
+                        changed(v) => { root.set-app-volume(i, v); }
+                    }
+                    Text {
+                        width: 44px;
+                        text: p.muted ? "Muted" : Math.round(p.volume * 100) + "%";
+                        font-size: 12px;
+                        color: #A4ADC2;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
             HorizontalLayout {
+                height: 20px;
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: "Sound settings";
                     font-size: 13px;
                     color: sta.has-hover ? root.accent : #A4ADC2;
+                    vertical-alignment: center;
                     sta := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
                 }
             }

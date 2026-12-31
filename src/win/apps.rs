@@ -156,9 +156,62 @@ fn is_taskbar_window(h: HWND, own: HWND) -> bool {
 }
 
 pub fn exe_of_window(h: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    exe_of_pid(pid)
+}
+
+/// A process's program, lower case, and its Store app id if it has one.
+pub fn app_of_pid(pid: u32) -> Option<(String, Option<String>)> {
+    Some((exe_of_pid(pid)?, process_aumid(pid)))
+}
+
+/// What a program calls itself (its file description), e.g. "Hollow Knight".
+pub fn file_description(exe: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
     unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
+        let path = HSTRING::from(exe);
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
+        // The first language and code page the file lists.
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(
+            data.as_ptr() as *const _,
+            windows::core::w!("\\VarFileInfo\\Translation"),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
+            || len < 4
+        {
+            return None;
+        }
+        let lang = *(ptr as *const u16);
+        let cp = *(ptr as *const u16).add(1);
+        let key = HSTRING::from(format!(
+            "\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription"
+        ));
+        if !VerQueryValueW(data.as_ptr() as *const _, &key, &mut ptr, &mut len).as_bool()
+            || len == 0
+        {
+            return None;
+        }
+        let text = PCWSTR(ptr as *const u16).to_string().ok()?;
+        let text = text.trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+pub fn exe_of_pid(pid: u32) -> Option<String> {
+    unsafe {
         if pid == 0 {
             return None;
         }

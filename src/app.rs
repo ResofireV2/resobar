@@ -27,8 +27,9 @@ use crate::win::{
     pins, popup, shell, thumbs, tray, wallpaper, watchdog, winevents,
 };
 use crate::{
-    AllApps, AppItem, Appearance, Bar, IconPicker, LaunchItem, Launcher, MediaPopup, MenuItem,
-    MenuWin, PickIcon, Swatch, TipWin, TrayEntry, TrayPopup, VolumePopup, WinEntry, WindowList,
+    AllApps, AppItem, Appearance, AudioApp, AudioDevice, Bar, IconPicker, LaunchItem, Launcher,
+    MediaPopup, MenuItem, MenuWin, PickIcon, Swatch, TipWin, TrayEntry, TrayPopup, VolumePopup,
+    WinEntry, WindowList,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -190,6 +191,9 @@ struct App {
     visible: RefCell<Vec<Popup>>,
     state: RefCell<BarState>,
     catalog: RefCell<Vec<CatalogApp>>,
+    /// The volume panel's output devices (ids) and apps (session keys), by row.
+    audio_ids: RefCell<Vec<String>>,
+    audio_keys: RefCell<Vec<String>>,
     catalog_loaded: Cell<bool>,
     /// "shell:appsfolder\<id>" (lower-case) for every installed app.
     catalog_keys: RefCell<std::collections::HashSet<String>>,
@@ -347,6 +351,8 @@ pub fn main() {
             model: Rc::new(VecModel::default()),
         }),
         catalog: RefCell::new(Vec::new()),
+        audio_ids: RefCell::new(Vec::new()),
+        audio_keys: RefCell::new(Vec::new()),
         catalog_loaded: Cell::new(false),
         catalog_keys: RefCell::new(Default::default()),
         start_pins: RefCell::new(None),
@@ -633,6 +639,9 @@ impl App {
         // Volume: Windows reports changes. Network: Windows reports
         // connectivity changes too (a slow check only if it can't).
         audio::watch(|| with_app(|a| a.poll_volume()));
+        audio::watch_lists(|| with_app(|a| a.audio_lists_changed()));
+        self.bar
+            .set_audio_kind(kind_name(audio::default_kind()).into());
         let net_tick = || with_app(|a| a.bar.set_net_state(network::state()));
         net_tick();
         if !network::watch(net_tick) {
@@ -812,6 +821,7 @@ impl App {
         self.launcher.set_line_color(line);
         self.all.set_line_color(line);
         self.picker.set_line_color(line);
+        self.volume.set_line_color(line);
     }
 
     fn wire_callbacks(self: &Rc<Self>) {
@@ -2568,6 +2578,161 @@ impl App {
             })
         });
         self.volume.on_dismiss(|| with_app(|a| a.hide_popups()));
+        self.volume.on_pick_device(|i| {
+            with_app(|a| {
+                let id = a.audio_ids.borrow().get(i as usize).cloned();
+                if let Some(id) = id {
+                    audio::set_default(&id);
+                    // Windows also reports the change; this just shows it at once.
+                    a.audio_lists_changed();
+                }
+            })
+        });
+        self.volume.on_set_app_volume(|i, v| {
+            with_app(|a| {
+                let key = a.audio_keys.borrow().get(i as usize).cloned();
+                if let Some(key) = key {
+                    audio::set_session_volume(&key, v);
+                    use slint::Model;
+                    let apps = a.volume.get_apps();
+                    if let Some(mut row) = apps.row_data(i as usize) {
+                        row.volume = v;
+                        if v > 0.0 {
+                            row.muted = false;
+                        }
+                        apps.set_row_data(i as usize, row);
+                    }
+                }
+            })
+        });
+        self.volume.on_toggle_app_mute(|i| {
+            with_app(|a| {
+                let key = a.audio_keys.borrow().get(i as usize).cloned();
+                if let Some(key) = key {
+                    use slint::Model;
+                    let apps = a.volume.get_apps();
+                    if let Some(mut row) = apps.row_data(i as usize) {
+                        row.muted = !row.muted;
+                        audio::set_session_mute(&key, row.muted);
+                        apps.set_row_data(i as usize, row);
+                    }
+                }
+            })
+        });
+    }
+
+    /// Output devices or apps playing sound changed (or the default moved).
+    fn audio_lists_changed(&self) {
+        if self.is_visible(Popup::Volume) {
+            self.fill_audio();
+            self.place_volume(false);
+        } else {
+            self.bar
+                .set_audio_kind(kind_name(audio::default_kind()).into());
+        }
+    }
+
+    /// Fills the panel's device list and app mixer.
+    fn fill_audio(&self) {
+        let devices = audio::devices();
+        let kind = devices
+            .iter()
+            .find(|d| d.default)
+            .map(|d| d.kind)
+            .unwrap_or(audio::Kind::Speakers);
+        self.bar.set_audio_kind(kind_name(kind).into());
+        self.volume.set_kind(kind_name(kind).into());
+        *self.audio_ids.borrow_mut() = devices.iter().map(|d| d.id.clone()).collect();
+        let rows: Vec<AudioDevice> = devices
+            .iter()
+            .map(|d| AudioDevice {
+                name: d.name.clone().into(),
+                detail: d.detail.clone().into(),
+                kind: kind_name(d.kind).into(),
+                on: d.default,
+            })
+            .collect();
+        self.volume.set_devices(ModelRc::new(VecModel::from(rows)));
+
+        let sessions = audio::sessions(std::process::id());
+        *self.audio_keys.borrow_mut() = sessions.iter().map(|s| s.key.clone()).collect();
+        let apps: Vec<AudioApp> = sessions.iter().map(|s| self.audio_app(s)).collect();
+        self.volume.set_apps(ModelRc::new(VecModel::from(apps)));
+    }
+
+    /// One mixer row: the app's name and icon as Resobar knows them.
+    fn audio_app(&self, s: &audio::Session) -> AudioApp {
+        if s.system {
+            return AudioApp {
+                name: "System sounds".into(),
+                line: "M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6M9 17v1a3 3 0 0 0 6 0v-1".into(),
+                letter: "S".into(),
+                volume: s.volume,
+                muted: s.muted,
+                ..Default::default()
+            };
+        }
+        let exe = s.key.as_str();
+        let store_id = apps::app_of_pid(s.pid)
+            .and_then(|(_, aumid)| aumid)
+            .map(|id| format!(r"shell:AppsFolder\{id}"));
+        // The name the launcher uses, then the bar's pins, then the program's own.
+        let known = {
+            let catalog = self.catalog.borrow();
+            catalog
+                .iter()
+                .find(|c| {
+                    c.exe
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(exe))
+                        || store_id
+                            .as_deref()
+                            .is_some_and(|id| c.launch.eq_ignore_ascii_case(id))
+                })
+                .map(|c| (c.name.clone(), c.image.clone()))
+        };
+        let pinned = self
+            .state
+            .borrow()
+            .cfg
+            .pinned
+            .iter()
+            .find(|p| p.path.eq_ignore_ascii_case(exe))
+            .cloned();
+        let name = known
+            .as_ref()
+            .map(|(n, _)| n.clone())
+            .or_else(|| pinned.as_ref().map(|p| p.name.clone()))
+            .or_else(|| (!s.label.is_empty()).then(|| s.label.clone()))
+            .or_else(|| apps::file_description(exe))
+            .unwrap_or_else(|| {
+                Path::new(exe)
+                    .file_stem()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            });
+        let image = match known.and_then(|(_, img)| img) {
+            Some(img) => Some(img),
+            None => {
+                let mut st = self.state.borrow_mut();
+                icon_for(&mut st.icons, exe, pinned.as_ref())
+            }
+        };
+        let line = line_icon(&self.state.borrow().cfg, &name, exe);
+        AudioApp {
+            letter: name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default()
+                .into(),
+            name: name.into(),
+            has_icon: image.is_some(),
+            icon: image.unwrap_or_default(),
+            line: line.into(),
+            volume: s.volume,
+            muted: s.muted,
+        }
     }
 
     fn open_volume(self: &Rc<Self>) {
@@ -2576,19 +2741,30 @@ impl App {
         }
         self.hide_popups();
         self.poll_volume();
-        let s = popup::scale(self.own.get());
-        let bar = popup::window_rect(self.own.get());
-        let (w, h) = ((340.0 * s) as i32, (118.0 * s) as i32);
-        let (cx, _) = popup::cursor();
-        let x = (cx - w / 2)
-            .min(bar.right - w - (10.0 * s) as i32)
-            .max(bar.left + 10);
-        let y = bar.top - h - (10.0 * s) as i32;
-        popup::place(self.volume_hwnd.get(), x, y, w, h);
+        self.fill_audio();
+        self.place_volume(true);
         let _ = self.volume.show();
-        popup::place(self.volume_hwnd.get(), x, y, w, h);
+        self.place_volume(false);
         popup::focus(self.volume_hwnd.get());
         self.set_visible(Popup::Volume, true);
+    }
+
+    /// Sizes the volume panel to its lists and sets it above the bar. On
+    /// first opening it goes under the pointer; later it keeps its spot.
+    fn place_volume(&self, at_pointer: bool) {
+        let s = popup::scale(self.own.get());
+        let bar = popup::window_rect(self.own.get());
+        let w = (380.0 * s) as i32;
+        let h = (self.volume.get_needed_height() * s).ceil() as i32;
+        let gap = (10.0 * s) as i32;
+        let x = if at_pointer {
+            let (cx, _) = popup::cursor();
+            (cx - w / 2).min(bar.right - w - gap).max(bar.left + 10)
+        } else {
+            popup::window_rect(self.volume_hwnd.get()).left
+        };
+        let y = bar.top - h - gap;
+        popup::place(self.volume_hwnd.get(), x, y, w, h);
     }
 
     // -----------------------------------------------------------------------
@@ -3345,6 +3521,14 @@ fn online_icon(cfg: &Config, name: &str, exe: &str, color: slint::Color) -> Opti
     }
     let id = app_setting(&cfg.line_icons, name, exe)?;
     crate::iconify::image(id, color)
+}
+
+fn kind_name(k: audio::Kind) -> &'static str {
+    match k {
+        audio::Kind::Speakers => "speakers",
+        audio::Kind::Headphones => "headphones",
+        audio::Kind::Display => "display",
+    }
 }
 
 fn line_color(cfg: &Config, accent: slint::Color) -> slint::Color {
