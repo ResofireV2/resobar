@@ -53,6 +53,12 @@ component AppTile inherits Rectangle {
     property <bool> grow: ta.has-hover && root.hover-effect == "grow";
     property <bool> glow: ta.has-hover && root.hover-effect == "highlight";
     property <bool> brighten: ta.has-hover && root.hover-effect != "none";
+    // The tile's drawn size: a little bigger while Grow is on and hovered.
+    property <float> grow-by: root.grow ? 1.12 : 1.0;
+    animate grow-by { duration: 150ms; easing: ease-out; }
+    property <length> t: root.tile * root.grow-by;
+    property <length> rest-y: root.dragging ? 0px : (root.lift ? 2px : 6px);
+    animate rest-y { duration: 150ms; easing: ease-out; }
 
     width: tile;
     height: tile + 14px;
@@ -75,12 +81,11 @@ component AppTile inherits Rectangle {
             background: #ffffff16;
         }
         tile-box := TileShape {
-            x: 0;
-            y: root.dragging ? 0px : (root.lift ? 2px : 6px);
-            transform-scale: root.grow ? 1.1 : 1.0;
-            animate transform-scale { duration: 150ms; easing: ease-out; }
+            // Grow resizes the tile itself (the software renderer can't scale).
+            x: (root.tile - root.t) / 2;
+            y: root.rest-y - (root.t - root.tile) / 2;
             shape: root.shape;
-            size: root.tile;
+            size: root.t;
             fill: item.attention ? root.attention-color.with-alpha(0.37)
                 : (root.glow || root.dragging ? #ffffff26
                 : (item.focused ? #ffffff1c
@@ -89,36 +94,35 @@ component AppTile inherits Rectangle {
                 : (root.dragging ? root.accent.with-alpha(0.8)
                 : (root.glow ? root.accent.with-alpha(0.75)
                 : (item.focused ? root.accent.with-alpha(0.7) : #ffffff1a)));
-            animate y { duration: 150ms; easing: ease-out; }
 
             if item.line != "": Path {
-                width: root.tile * (root.bare ? 0.74 : 0.56);
-                height: root.tile * (root.bare ? 0.74 : 0.56);
+                width: root.t * (root.bare ? 0.74 : 0.56);
+                height: root.t * (root.bare ? 0.74 : 0.56);
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: item.line;
                 fill: transparent;
                 stroke: item.has-line-tint ? item.line-tint : root.line-color;
-                stroke-width: root.tile * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
+                stroke-width: root.t * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
                 stroke-line-cap: round;
                 stroke-line-join: round;
             }
             if item.has-svg: Image {
                 source: item.svg;
-                width: root.tile * (root.bare ? 0.74 : 0.56);
-                height: root.tile * (root.bare ? 0.74 : 0.56);
+                width: root.t * (root.bare ? 0.74 : 0.56);
+                height: root.t * (root.bare ? 0.74 : 0.56);
                 image-fit: contain;
             }
             if item.line == "" && !item.has-svg && item.has-icon: Image {
                 source: item.icon;
-                width: root.tile * (root.bare ? 0.9 : 0.7);
-                height: root.tile * (root.bare ? 0.9 : 0.7);
+                width: root.t * (root.bare ? 0.9 : 0.7);
+                height: root.t * (root.bare ? 0.9 : 0.7);
                 image-fit: contain;
                 colorize: item.has-tint ? item.tint : root.icon-tint;
             }
             if item.line == "" && !item.has-svg && !item.has-icon: Text {
                 text: item.letter;
-                font-size: root.tile * 0.4;
+                font-size: root.t * 0.4;
                 font-weight: 700;
                 color: #E8ECF5;
             }
@@ -186,22 +190,25 @@ component StartButton inherits Rectangle {
     width: tile;
     height: tile + 14px;
 
+    property <float> grow-by: ta.has-hover && root.hover-effect == "grow" ? 1.12 : 1.0;
+    animate grow-by { duration: 150ms; easing: ease-out; }
+    property <length> t: root.tile * root.grow-by;
+    property <length> rest-y: ta.has-hover && root.hover-effect == "lift" ? 2px
+        : (root.shape == "none" && root.open ? 3px : 6px);
+    animate rest-y { duration: 150ms; easing: ease-out; }
+
     TileShape {
-        x: 0;
-        y: ta.has-hover && root.hover-effect == "lift" ? 2px
-            : (root.shape == "none" && root.open ? 3px : 6px);
-        animate y { duration: 150ms; easing: ease-out; }
-        transform-scale: ta.has-hover && root.hover-effect == "grow" ? 1.1 : 1.0;
-        animate transform-scale { duration: 150ms; easing: ease-out; }
+        x: (root.tile - root.t) / 2;
+        y: root.rest-y - (root.t - root.tile) / 2;
         shape: root.shape;
-        size: root.tile;
+        size: root.t;
         fill: root.open ? root.accent.with-alpha(0.26) : (root.hot ? root.accent.with-alpha(0.18) : #161C2C);
         edge: root.accent.with-alpha(root.hot || root.open ? 1.0 : 0.55);
         edge-width: 1.5px;
 
         StartGlyph {
             glyph: root.glyph;
-            size: root.tile * (root.shape == "none" ? 0.8 : 0.62);
+            size: root.t * (root.shape == "none" ? 0.8 : 0.62);
             transform-rotation: root.open ? root.turn * 1deg : 0deg;
             animate transform-rotation { duration: 350ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
         }
