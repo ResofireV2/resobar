@@ -83,6 +83,8 @@ pub struct Config {
     pub start_text: String,
     /// The bar's top edge: default, or glow.
     pub edge: String,
+    /// The theme last picked, or "" when the look is your own (set by hand).
+    pub theme: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -161,6 +163,7 @@ impl Default for Config {
             line_color_focus: String::new(),
             start_text: String::new(),
             edge: "default".into(),
+            theme: String::new(),
             clock_24h: false,
             windows_key: true,
             system_tray: true,

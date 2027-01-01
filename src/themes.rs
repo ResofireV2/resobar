@@ -272,6 +272,25 @@ pub fn save_my_look(l: &Look) {
     }
 }
 
+impl Look {
+    /// The settings themes had before the clock and color options came
+    /// along: what an older config can be matched to a theme by.
+    pub fn same_basics(&self, o: &Look) -> bool {
+        self.icon_size == o.icon_size
+            && self.shape == o.shape
+            && self.icon_style == o.icon_style
+            && self.line_color == o.line_color
+            && self.start_icon == o.start_icon
+            && self.match_wallpaper == o.match_wallpaper
+            && self.accent == o.accent
+            && self.bar_color == o.bar_color
+            && self.hover_effect == o.hover_effect
+            && self.bar_style == o.bar_style
+            && self.blur == o.blur
+            && self.tile_color == o.tile_color
+    }
+}
+
 /// True if this bar color calls for dark text and icons.
 pub fn is_light(c: slint::Color) -> bool {
     let lum = 0.2126 * c.red() as f32 + 0.7152 * c.green() as f32 + 0.0722 * c.blue() as f32;

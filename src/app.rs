@@ -255,7 +255,19 @@ pub fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let cfg = Config::load_or_create(pins::import_windows_pins);
+    let mut cfg = Config::load_or_create(pins::import_windows_pins);
+    // Configs from before themes were tracked: if the look is a theme's, say so,
+    // so leaving it doesn't save that theme as "My look".
+    if cfg.theme.is_empty() {
+        let current = crate::themes::Look::from(&cfg);
+        if let Some(t) = crate::themes::builtins()
+            .into_iter()
+            .find(|t| t.look.same_basics(&current))
+        {
+            cfg.theme = t.name.to_string();
+            cfg.save();
+        }
+    }
 
     // Draw with the CPU by default. The bar and popups redraw rarely, and a GPU
     // renderer would hold a graphics context (tens of MB) for every window,
@@ -2530,16 +2542,25 @@ impl App {
     /// it's kept as "My look" so you can come back to it.
     fn apply_theme(&self, i: usize) {
         let list = theme_list();
-        let Some((_, look)) = list.get(i).cloned() else {
+        let Some((name, look)) = list.get(i).cloned() else {
             return;
         };
-        let current = crate::themes::Look::from(&self.state.borrow().cfg);
-        if !list.iter().any(|(_, l)| *l == current) {
+        // Leaving your own look (not a theme you picked): keep it first.
+        let (own, current) = {
+            let c = &self.state.borrow().cfg;
+            (c.theme.is_empty(), crate::themes::Look::from(c))
+        };
+        if own && name != "My look" {
             crate::themes::save_my_look(&current);
         }
         {
             let mut st = self.state.borrow_mut();
             look.apply(&mut st.cfg);
+            st.cfg.theme = if name == "My look" {
+                String::new()
+            } else {
+                name.clone()
+            };
             st.cfg.save();
             st.icons.clear();
             st.signature.clear();
@@ -2572,7 +2593,12 @@ impl App {
     fn change(&self, f: impl FnOnce(&mut Config)) {
         {
             let mut st = self.state.borrow_mut();
+            let before = crate::themes::Look::from(&st.cfg);
             f(&mut st.cfg);
+            // Changing the look by hand makes it your own again.
+            if crate::themes::Look::from(&st.cfg) != before {
+                st.cfg.theme.clear();
+            }
             st.cfg.save();
         }
         self.apply_style();
@@ -2602,7 +2628,6 @@ impl App {
         let cfg = &st.cfg;
         let ui = &self.appearance;
         ui.set_tab(self.appearance_tab.get());
-        let current = crate::themes::Look::from(cfg);
         let cards: Vec<ThemeCard> = theme_list()
             .iter()
             .map(|(name, look)| {
@@ -2625,7 +2650,11 @@ impl App {
                     bare: look.shape == "none",
                     filled: look.tile_color == "app",
                     glass: look.blur != "off",
-                    selected: *look == current,
+                    selected: if cfg.theme.is_empty() {
+                        name == "My look"
+                    } else {
+                        *name == cfg.theme
+                    },
                 }
             })
             .collect();
@@ -2725,7 +2754,11 @@ impl App {
                 // While sliding, only resize the bar. Saving and refitting
                 // maximized windows wait until the button is let go: those
                 // notify every open window and are too slow to do per step.
-                a.state.borrow_mut().cfg.icon_size = v.clamp(32.0, 72.0);
+                {
+                    let mut st = a.state.borrow_mut();
+                    st.cfg.icon_size = v.clamp(32.0, 72.0);
+                    st.cfg.theme.clear();
+                }
                 a.apply_style();
                 a.appearance.set_icon_size(a.state.borrow().cfg.icon_size);
                 shell::resize_bar(bar_height(&a.state.borrow().cfg));
@@ -4182,8 +4215,9 @@ impl App {
             let value = (!choice.is_empty()).then(|| choice.to_string());
             set_app_setting(&mut st.cfg.line_icons, &name, &exe, value);
             // Picking an icon means wanting to see it.
-            if choice != "none" && !choice.is_empty() {
+            if choice != "none" && !choice.is_empty() && st.cfg.icon_style != "line" {
                 st.cfg.icon_style = "line".into();
+                st.cfg.theme.clear();
             }
             st.cfg.save();
             st.signature.clear();
