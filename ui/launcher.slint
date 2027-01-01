@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { LaunchItem, AppIcon, SearchBox, IconButton, Icons, ScrollBar } from "common.slint";
 
 // An invisible strip along an edge or corner that resizes the launcher.
@@ -34,7 +35,7 @@ export component Launcher inherits Window {
     in property <color> panel: #121726;
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
-    in property <color> line-color: #E8ECF5;
+    in property <color> line-color: Theme.ink;
     in property <[LaunchItem]> pinned;
     in property <[LaunchItem]> results;
     in property <bool> loading;
@@ -106,7 +107,7 @@ export component Launcher inherits Window {
                         font-size: 12px;
                         font-weight: 600;
                         letter-spacing: 1px;
-                        color: #A4ADC2;
+                        color: Theme.ink-soft;
                     }
                     Rectangle {
                         vertical-stretch: 1;
@@ -142,7 +143,7 @@ export component Launcher inherits Window {
                             width: root.cell-w - 4px;
                             height: 100px;
                             border-radius: 14px;
-                            background: self.dragging ? #ffffff18 : (pta.has-hover ? #ffffff10 : transparent);
+                            background: self.dragging ? Theme.wash.with-alpha(0.094) : (pta.has-hover ? Theme.wash.with-alpha(0.063) : transparent);
                             border-width: self.dragging ? 1px : 0px;
                             border-color: root.accent.with-alpha(0.7);
                             AppIcon {
@@ -158,7 +159,7 @@ export component Launcher inherits Window {
                                 width: parent.width - 8px;
                                 text: item.name;
                                 font-size: 12px;
-                                color: #E8ECF5;
+                                color: Theme.ink;
                                 horizontal-alignment: center;
                                 overflow: elide;
                             }
@@ -213,7 +214,7 @@ export component Launcher inherits Window {
                     for item[i] in root.results: Rectangle {
                         height: 52px;
                         border-radius: 12px;
-                        background: item.selected ? #ffffff17 : (rta.has-hover ? #ffffff0d : transparent);
+                        background: item.selected ? Theme.wash.with-alpha(0.090) : (rta.has-hover ? Theme.wash.with-alpha(0.051) : transparent);
                         border-width: item.selected ? 1px : 0px;
                         border-color: root.accent.with-alpha(0.55);
                         HorizontalLayout {
@@ -233,7 +234,7 @@ export component Launcher inherits Window {
                                 text: item.name;
                                 font-size: 15px;
                                 font-weight: 500;
-                                color: #E8ECF5;
+                                color: Theme.ink;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -254,7 +255,7 @@ export component Launcher inherits Window {
             // Footer
             Rectangle {
                 height: 1px;
-                background: #ffffff14;
+                background: Theme.wash.with-alpha(0.078);
             }
             HorizontalLayout {
                 alignment: space-between;

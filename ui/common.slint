@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 // Pieces shared by the launcher, All apps and menu windows.
 
 export struct LaunchItem {
@@ -82,8 +83,8 @@ export component StartGlyph inherits Rectangle {
 export component TileShape inherits Rectangle {
     in property <string> shape: "rounded";
     in property <length> size: 48px;
-    in property <brush> fill: #ffffff0f;
-    in property <brush> edge: #ffffff14;
+    in property <brush> fill: Theme.wash.with-alpha(0.059);
+    in property <brush> edge: Theme.wash.with-alpha(0.078);
     in property <length> edge-width: 1px;
 
     width: size;
@@ -123,7 +124,7 @@ export component AppIcon inherits Rectangle {
     in property <string> shape: "rounded";
     // Recolors every icon (Mono / Accent styles); transparent = original colors.
     in property <color> icon-tint: transparent;
-    in property <color> line-color: #E8ECF5;
+    in property <color> line-color: Theme.ink;
 
     width: size;
     height: size;
@@ -131,11 +132,13 @@ export component AppIcon inherits Rectangle {
     TileShape {
         shape: root.shape;
         size: root.size;
-        fill: #ffffff0f;
-        edge: #ffffff14;
+        fill: root.filled ? item.line-tint : Theme.wash.with-alpha(0.059);
+        edge: root.filled ? item.line-tint.darker(0.2) : Theme.wash.with-alpha(0.078);
     }
     // With no button, the icon gets the button's room.
     property <bool> bare: root.shape == "none";
+    // A theme can fill each tile with its app's color, icon in white.
+    property <bool> filled: Theme.app-fill && item.has-line-tint && !root.bare;
     if item.line != "": Path {
         width: root.size * (root.bare ? 0.78 : 0.6);
         height: root.size * (root.bare ? 0.78 : 0.6);
@@ -143,7 +146,7 @@ export component AppIcon inherits Rectangle {
         viewbox-height: 24;
         commands: item.line;
         fill: transparent;
-        stroke: item.has-line-tint ? item.line-tint : root.line-color;
+        stroke: root.filled ? #FFFFFF : (item.has-line-tint ? item.line-tint : root.line-color);
         stroke-width: root.size * (root.bare ? 0.78 : 0.6) / 24 * 1.75;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -165,7 +168,7 @@ export component AppIcon inherits Rectangle {
         text: item.letter;
         font-size: size * (root.bare ? 0.56 : 0.42);
         font-weight: 700;
-        color: #E8ECF5;
+        color: root.filled ? #FFFFFF : Theme.ink;
     }
 }
 
@@ -178,9 +181,9 @@ export component SearchBox inherits Rectangle {
 
     height: 48px;
     border-radius: 14px;
-    background: #ffffff0d;
+    background: Theme.wash.with-alpha(0.051);
     border-width: 1px;
-    border-color: input.has-focus ? accent : #ffffff1f;
+    border-color: input.has-focus ? accent : Theme.wash.with-alpha(0.122);
 
     HorizontalLayout {
         padding-left: 16px;
@@ -193,7 +196,7 @@ export component SearchBox inherits Rectangle {
             y: (parent.height - self.height) / 2;
             viewbox-width: 24;
             viewbox-height: 24;
-            stroke: #A4ADC2;
+            stroke: Theme.ink-soft;
             stroke-width: 2.2px;
             commands: "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20";
         }
@@ -202,7 +205,7 @@ export component SearchBox inherits Rectangle {
                 text <=> root.text;
                 single-line: true;
                 font-size: 16px;
-                color: #E8ECF5;
+                color: Theme.ink;
                 vertical-alignment: center;
                 edited => { root.edited(self.text); }
             }
@@ -210,7 +213,7 @@ export component SearchBox inherits Rectangle {
                 x: 0;
                 text: root.placeholder;
                 font-size: 16px;
-                color: #8B94AA;
+                color: Theme.ink-muted;
                 vertical-alignment: center;
                 height: parent.height;
             }
@@ -224,19 +227,19 @@ component TextButton inherits Rectangle {
     height: 40px;
     width: t.preferred-width + 28px;
     border-radius: 11px;
-    background: ta.has-hover ? #ffffff14 : transparent;
+    background: ta.has-hover ? Theme.wash.with-alpha(0.078) : transparent;
     border-width: 1px;
-    border-color: #ffffff1f;
-    t := Text { text: root.label; font-size: 14px; font-weight: 500; color: #E8ECF5; }
+    border-color: Theme.wash.with-alpha(0.122);
+    t := Text { text: root.label; font-size: 14px; font-weight: 500; color: Theme.ink; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // A square button showing just an icon (24-unit stroked path).
 component IconButton inherits Rectangle {
     in property <string> icon;
-    in property <color> ink: #E8ECF5;
-    in property <color> hover: #ffffff14;
-    in property <color> ring: #ffffff1f;
+    in property <color> ink: Theme.ink;
+    in property <color> hover: Theme.wash.with-alpha(0.078);
+    in property <color> ring: Theme.wash.with-alpha(0.122);
     in property <string> tip;
     // Which way the tooltip lines up, so it stays inside the window.
     in property <string> tip-side: "center"; // left, center or right
@@ -278,15 +281,15 @@ component IconButton inherits Rectangle {
         width: tip-text.preferred-width + 20px;
         height: 28px;
         border-radius: 8px;
-        background: #1D2333;
+        background: Theme.tip;
         border-width: 1px;
-        border-color: #ffffff1f;
+        border-color: Theme.wash.with-alpha(0.122);
         drop-shadow-blur: 8px;
         drop-shadow-color: #00000066;
         tip-text := Text {
             text: root.tip;
             font-size: 12.5px;
-            color: #E8ECF5;
+            color: Theme.ink;
         }
     }
 }
@@ -333,7 +336,7 @@ export component ScrollBar inherits Rectangle {
         width: (ta.has-hover || ta.pressed) ? 8px : 5px;
         height: root.thumb-h;
         border-radius: self.width / 2;
-        background: ta.pressed ? root.accent : (ta.has-hover ? #ffffff8c : #ffffff40);
+        background: ta.pressed ? root.accent : (ta.has-hover ? Theme.wash.with-alpha(0.549) : Theme.wash.with-alpha(0.251));
         animate width { duration: 120ms; }
     }
     ta := TouchArea {

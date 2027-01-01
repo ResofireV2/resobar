@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 // The tooltip shown over the bar and popups. Resobar places it; it never
 // takes focus and lets clicks through.
 export component TipWin inherits Window {
@@ -12,12 +13,12 @@ export component TipWin inherits Window {
 
     width: root.wanted-width;
     height: root.wanted-height;
-    background: #1D2333;
+    background: Theme.tip;
 
     t := Text {
         text: root.text;
         font-size: 12.5px;
-        color: #E8ECF5;
+        color: Theme.ink;
         vertical-alignment: center;
         horizontal-alignment: center;
     }

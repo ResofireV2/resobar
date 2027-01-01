@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { Slider } from "controls.slint";
 
 // An output device in the volume panel.
@@ -42,13 +43,13 @@ component Glyph inherits Path {
 
 component Divider inherits Rectangle {
     height: 1px;
-    background: #ffffff14;
+    background: Theme.wash.with-alpha(0.078);
 }
 
 component SectionLabel inherits Text {
     font-size: 12px;
     font-weight: 600;
-    color: #A4ADC2;
+    color: Theme.ink-soft;
 }
 
 // Volume popup: master volume, output devices and per-app volume.
@@ -61,7 +62,7 @@ export component VolumePopup inherits Window {
     default-font-family: "Segoe UI Variable Text";
     in property <color> accent: #F5A524;
     in property <color> panel: #121726;
-    in property <color> line-color: #E8ECF5;
+    in property <color> line-color: Theme.ink;
     in property <float> volume: 0.5;
     in property <bool> muted;
     // The default output's kind, for the mute button's icon.
@@ -109,9 +110,9 @@ export component VolumePopup inherits Window {
                     width: 40px;
                     height: 40px;
                     border-radius: 11px;
-                    background: root.muted ? root.accent.with-alpha(0.2) : (mta.has-hover ? #ffffff14 : #ffffff0a);
+                    background: root.muted ? root.accent.with-alpha(0.2) : (mta.has-hover ? Theme.wash.with-alpha(0.078) : Theme.wash.with-alpha(0.039));
                     Glyph {
-                        stroke: root.muted ? root.accent : #E8ECF5;
+                        stroke: root.muted ? root.accent : Theme.ink;
                         commands: root.muted ? AudioGlyphs.muted : root.glyph-for(root.kind);
                     }
                     mta := TouchArea {
@@ -125,7 +126,7 @@ export component VolumePopup inherits Window {
                 Slider {
                     y: 6px;
                     horizontal-stretch: 1;
-                    accent: root.muted ? #8B94AA : root.accent;
+                    accent: root.muted ? Theme.ink-muted : root.accent;
                     value: root.volume;
                     changed(v) => { root.set-volume(v); }
                 }
@@ -134,7 +135,7 @@ export component VolumePopup inherits Window {
                     text: root.muted ? "Muted" : Math.round(root.volume * 100) + "%";
                     font-size: 14px;
                     font-weight: 600;
-                    color: #E8ECF5;
+                    color: Theme.ink;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
@@ -155,7 +156,7 @@ export component VolumePopup inherits Window {
                         y: 2px;
                         height: 48px;
                         border-radius: 10px;
-                        background: d.on ? root.accent.with-alpha(0.12) : (dta.has-hover ? #ffffff0f : transparent);
+                        background: d.on ? root.accent.with-alpha(0.12) : (dta.has-hover ? Theme.wash.with-alpha(0.059) : transparent);
                         border-width: 1px;
                         border-color: d.on ? root.accent.with-alpha(0.45) : transparent;
                         HorizontalLayout {
@@ -167,10 +168,10 @@ export component VolumePopup inherits Window {
                                 width: 34px;
                                 height: 34px;
                                 border-radius: 9px;
-                                background: #ffffff0f;
+                                background: Theme.wash.with-alpha(0.059);
                                 Glyph {
                                     size: 18px;
-                                    stroke: d.on ? root.accent : #C9D0DE;
+                                    stroke: d.on ? root.accent : Theme.ink-2;
                                     commands: root.glyph-for(d.kind);
                                 }
                             }
@@ -182,13 +183,13 @@ export component VolumePopup inherits Window {
                                     text: d.name;
                                     font-size: 14px;
                                     font-weight: 500;
-                                    color: #E8ECF5;
+                                    color: Theme.ink;
                                     overflow: elide;
                                 }
                                 if d.detail != "": Text {
                                     text: d.detail;
                                     font-size: 12px;
-                                    color: #8B94AA;
+                                    color: Theme.ink-muted;
                                     overflow: elide;
                                 }
                             }
@@ -225,7 +226,7 @@ export component VolumePopup inherits Window {
                         width: 32px;
                         height: 32px;
                         border-radius: 9px;
-                        background: p.muted ? root.accent.with-alpha(0.18) : (ata.has-hover ? #ffffff14 : #ffffff0a);
+                        background: p.muted ? root.accent.with-alpha(0.18) : (ata.has-hover ? Theme.wash.with-alpha(0.078) : Theme.wash.with-alpha(0.039));
                         if p.muted: Glyph {
                             size: 17px;
                             stroke: root.accent;
@@ -246,7 +247,7 @@ export component VolumePopup inherits Window {
                             text: p.letter;
                             font-size: 14px;
                             font-weight: 700;
-                            color: #E8ECF5;
+                            color: Theme.ink;
                         }
                         ata := TouchArea {
                             mouse-cursor: pointer;
@@ -260,14 +261,14 @@ export component VolumePopup inherits Window {
                         width: 96px;
                         text: p.name;
                         font-size: 13px;
-                        color: #C9D0DE;
+                        color: Theme.ink-2;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                     Slider {
                         y: 6px;
                         horizontal-stretch: 1;
-                        accent: p.muted ? #8B94AA : root.accent;
+                        accent: p.muted ? Theme.ink-muted : root.accent;
                         value: p.volume;
                         changed(v) => { root.set-app-volume(i, v); }
                     }
@@ -275,7 +276,7 @@ export component VolumePopup inherits Window {
                         width: 44px;
                         text: p.muted ? "Muted" : Math.round(p.volume * 100) + "%";
                         font-size: 12px;
-                        color: #A4ADC2;
+                        color: Theme.ink-soft;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }
@@ -288,7 +289,7 @@ export component VolumePopup inherits Window {
                 Text {
                     text: "Sound settings";
                     font-size: 13px;
-                    color: sta.has-hover ? root.accent : #A4ADC2;
+                    color: sta.has-hover ? root.accent : Theme.ink-soft;
                     vertical-alignment: center;
                     sta := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
                 }

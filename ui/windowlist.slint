@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 export struct WinEntry {
     title: string,
     focused: bool,
@@ -46,7 +47,7 @@ export component WindowList inherits Window {
             width: 236px;
             height: 188px;
             border-radius: 12px;
-            background: w.focused ? #ffffff12 : transparent;
+            background: w.focused ? Theme.wash.with-alpha(0.071) : transparent;
 
             // Header: app icon, title, close.
             if root.app-has-icon: Image {
@@ -64,7 +65,7 @@ export component WindowList inherits Window {
                 height: 26px;
                 text: w.title;
                 font-size: 13px;
-                color: #E8ECF5;
+                color: Theme.ink;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -82,7 +83,7 @@ export component WindowList inherits Window {
                     viewbox-height: 24;
                     commands: "M6 6L18 18M18 6L6 18";
                     fill: transparent;
-                    stroke: cta.has-hover ? #FF9B8A : #C9D1E3;
+                    stroke: cta.has-hover ? #FF9B8A : Theme.ink-2;
                     stroke-width: 2.4px;
                     stroke-line-cap: round;
                 }
@@ -120,7 +121,7 @@ export component WindowList inherits Window {
                 Rectangle {
                     border-radius: 8px;
                     border-width: tta.has-hover ? 2px : 0px;
-                    border-color: #ffffff59;
+                    border-color: Theme.wash.with-alpha(0.349);
                 }
             }
         }

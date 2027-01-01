@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { LaunchItem, AppIcon, SearchBox, ScrollBar } from "common.slint";
 
 // Every installed app in a big grid.
@@ -13,7 +14,7 @@ export component AllApps inherits Window {
     in property <color> panel: #121726;
     in property <string> shape: "rounded";
     in property <color> icon-tint: transparent;
-    in property <color> line-color: #E8ECF5;
+    in property <color> line-color: Theme.ink;
     in property <[LaunchItem]> apps;
     in property <bool> loading;
     in-out property <string> filter;
@@ -47,13 +48,13 @@ export component AllApps inherits Window {
                     text: "All apps";
                     font-size: 24px;
                     font-weight: 600;
-                    color: #E8ECF5;
+                    color: Theme.ink;
                     vertical-alignment: center;
                 }
                 Text {
                     text: root.loading ? "" : root.apps.length + " apps";
                     font-size: 14px;
-                    color: #A4ADC2;
+                    color: Theme.ink-soft;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -69,13 +70,13 @@ export component AllApps inherits Window {
                     height: 44px;
                     y: 2px;
                     border-radius: 12px;
-                    background: cta.has-hover ? #ffffff14 : transparent;
+                    background: cta.has-hover ? Theme.wash.with-alpha(0.078) : transparent;
                     Path {
                         width: 16px;
                         height: 16px;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        stroke: #E8ECF5;
+                        stroke: Theme.ink;
                         stroke-width: 2.2px;
                         commands: "M6 6L18 18M18 6L6 18";
                     }
@@ -103,7 +104,7 @@ export component AllApps inherits Window {
                     width: root.cell-w - 6px;
                     height: root.cell-h - 6px;
                     border-radius: 16px;
-                    background: ta.has-hover ? #ffffff10 : transparent;
+                    background: ta.has-hover ? Theme.wash.with-alpha(0.063) : transparent;
                     AppIcon {
                         y: 14px;
                         item: item;
@@ -117,7 +118,7 @@ export component AllApps inherits Window {
                         width: parent.width - 12px;
                         text: item.name;
                         font-size: 13px;
-                        color: #E8ECF5;
+                        color: Theme.ink;
                         horizontal-alignment: center;
                         overflow: elide;
                     }

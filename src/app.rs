@@ -28,8 +28,8 @@ use crate::win::{
 };
 use crate::{
     AllApps, AppItem, Appearance, AudioApp, AudioDevice, Bar, IconPicker, LaunchItem, Launcher,
-    MediaPopup, MenuItem, MenuWin, PickIcon, Swatch, ThemeCard, TipWin, TrayEntry, TrayPopup,
-    VolumePopup, WinEntry, WindowList,
+    MediaPopup, MenuItem, MenuWin, PickIcon, Swatch, Theme, ThemeCard, TipWin, TrayEntry,
+    TrayPopup, VolumePopup, WinEntry, WindowList,
 };
 
 /// The Windows taskbar's auto-hide state before we started, for restoring.
@@ -482,7 +482,7 @@ pub fn main() {
                         let _ = a.tray_popup.hide();
                         let _ = a.media.hide();
                         for h in [appearance, volume, tray_popup, media_popup, picker, winlist] {
-                            popup::prepare(h, (0x2A, 0x30, 0x42));
+                            popup::prepare(h, popup::border_color());
                         }
                         a.start(bar, launcher, all, menu);
                     });
@@ -613,7 +613,7 @@ impl App {
         let _ = self.all.hide();
         let _ = self.menu.hide();
         for h in [launcher, all, menu] {
-            popup::prepare(h, (0x2A, 0x30, 0x42));
+            popup::prepare(h, popup::border_color());
         }
         popup::set_deactivate_handler(|lost, gained| with_app(|a| a.on_deactivate(lost, gained)));
 
@@ -820,11 +820,18 @@ impl App {
 
     fn apply_colors(&self) {
         let (bar_color, accent) = self.colors();
-        // Popups are drawn for dark backgrounds; under a light bar they stay dark.
-        let panel = if crate::themes::is_light(bar_color) {
-            slint::Color::from_rgb_u8(0x18, 0x1B, 0x22)
+        // Popups take the bar's look: a light bar gets light popups with dark
+        // text. The settings windows stay dark either way.
+        let light = crate::themes::is_light(bar_color);
+        let panel = if light {
+            bar_color
         } else {
             lighten(bar_color, 0.035)
+        };
+        let settings_panel = if light {
+            slint::Color::from_rgb_u8(0x18, 0x1B, 0x22)
+        } else {
+            panel
         };
         let st = self.state.borrow();
         let cfg = &st.cfg;
@@ -860,7 +867,7 @@ impl App {
         self.menu.set_accent(accent);
         self.menu.set_panel(panel);
         self.appearance.set_accent(accent);
-        self.appearance.set_panel(panel);
+        self.appearance.set_panel(settings_panel);
         self.volume.set_accent(accent);
         self.volume.set_panel(panel);
         self.tray_popup.set_accent(accent);
@@ -868,7 +875,7 @@ impl App {
         self.media.set_accent(accent);
         self.media.set_panel(panel);
         self.picker.set_accent(accent);
-        self.picker.set_panel(panel);
+        self.picker.set_panel(settings_panel);
         self.winlist.set_accent(accent);
         self.winlist.set_panel(panel);
         let line = line_color(cfg, accent);
@@ -882,6 +889,81 @@ impl App {
         self.all.set_line_color(line);
         self.picker.set_line_color(line);
         self.volume.set_line_color(line);
+
+        // The popups' text, hover and tooltip colors.
+        let rgb = slint::Color::from_rgb_u8;
+        let (ink, ink2, soft, muted, wash, tip) = if light {
+            (
+                rgb(0x26, 0x27, 0x2C),
+                rgb(0x3A, 0x3D, 0x45),
+                rgb(0x5A, 0x5D, 0x66),
+                rgb(0x76, 0x7A, 0x84),
+                rgb(0, 0, 0),
+                rgb(0xFF, 0xFF, 0xFF),
+            )
+        } else {
+            (
+                rgb(0xE8, 0xEC, 0xF5),
+                rgb(0xC9, 0xD1, 0xE3),
+                rgb(0xA4, 0xAD, 0xC2),
+                rgb(0x8B, 0x94, 0xAA),
+                rgb(0xFF, 0xFF, 0xFF),
+                lighten(bar_color, 0.08),
+            )
+        };
+        let accent_ink = if crate::themes::is_light(accent) {
+            rgb(0x1A, 0x12, 0x06)
+        } else {
+            rgb(0xFF, 0xFF, 0xFF)
+        };
+        let app_fill = cfg.tile_color == "app";
+        macro_rules! theme {
+            ($($w:expr),*) => {$({
+                let g = $w.global::<Theme>();
+                g.set_ink(ink);
+                g.set_ink_2(ink2);
+                g.set_ink_soft(soft);
+                g.set_ink_muted(muted);
+                g.set_wash(wash);
+                g.set_tip(tip);
+                g.set_accent_ink(accent_ink);
+                g.set_app_fill(app_fill);
+            })*};
+        }
+        theme!(
+            self.launcher,
+            self.all,
+            self.menu,
+            self.volume,
+            self.tray_popup,
+            self.media,
+            self.winlist,
+            self.tip
+        );
+
+        // The thin edge Windows draws around each popup: the accent for a
+        // theme with app-colored tiles, otherwise a quiet line.
+        let edge = if app_fill {
+            (accent.red(), accent.green(), accent.blue())
+        } else if light {
+            (0xD9, 0xD5, 0xCC)
+        } else {
+            (0x2A, 0x30, 0x42)
+        };
+        popup::set_border_color(edge);
+        for h in [
+            self.launcher_hwnd.get(),
+            self.all_hwnd.get(),
+            self.menu_hwnd.get(),
+            self.volume_hwnd.get(),
+            self.tray_hwnd.get(),
+            self.media_hwnd.get(),
+            self.winlist_hwnd.get(),
+        ] {
+            if h != 0 {
+                popup::set_border(h, edge);
+            }
+        }
     }
 
     fn wire_callbacks(self: &Rc<Self>) {

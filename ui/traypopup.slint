@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { TrayEntry } from "common.slint";
 
 // Apps running in the system tray. Click = the app's normal click,
@@ -38,14 +39,14 @@ export component TrayPopup inherits Window {
                     font-size: 12px;
                     font-weight: 600;
                     letter-spacing: 1px;
-                    color: #A4ADC2;
+                    color: Theme.ink-soft;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: root.items.length + " running";
                     font-size: 12px;
-                    color: #A4ADC2;
+                    color: Theme.ink-soft;
                     vertical-alignment: center;
                 }
             }
@@ -57,7 +58,7 @@ export component TrayPopup inherits Window {
                     y: i * 46px;
                     height: 44px;
                     border-radius: 10px;
-                    background: ta.has-hover ? #ffffff12 : transparent;
+                    background: ta.has-hover ? Theme.wash.with-alpha(0.071) : transparent;
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
@@ -74,7 +75,7 @@ export component TrayPopup inherits Window {
                                 text: item.letter;
                                 font-size: 14px;
                                 font-weight: 700;
-                                color: #E8ECF5;
+                                color: Theme.ink;
                             }
                         }
                         VerticalLayout {
@@ -84,13 +85,13 @@ export component TrayPopup inherits Window {
                                 text: item.name;
                                 font-size: 14px;
                                 font-weight: 500;
-                                color: #E8ECF5;
+                                color: Theme.ink;
                                 overflow: elide;
                             }
                             if item.detail != "": Text {
                                 text: item.detail;
                                 font-size: 12px;
-                                color: #A4ADC2;
+                                color: Theme.ink-soft;
                                 overflow: elide;
                             }
                         }

@@ -1,0 +1,19 @@
+// The colors popups draw with, set by Resobar from the current theme, so the
+// launcher, tray list, menus and the rest match the bar. The defaults are the
+// dark look.
+export global Theme {
+    // Main text, secondary text, labels, and the quietest text.
+    in property <color> ink: #E8ECF5;
+    in property <color> ink-2: #C9D1E3;
+    in property <color> ink-soft: #A4ADC2;
+    in property <color> ink-muted: #8B94AA;
+    // Hover, selection, tracks and dividers are this color, faintly: white
+    // over a dark panel, black over a light one.
+    in property <color> wash: #ffffff;
+    // Text on the accent color.
+    in property <color> accent-ink: #1A1206;
+    // Tooltip background.
+    in property <color> tip: #1D2333;
+    // Tiles filled with each app's own color (icon drawn white).
+    in property <bool> app-fill;
+}

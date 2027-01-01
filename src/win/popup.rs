@@ -34,6 +34,34 @@ pub fn set_deactivate_handler(f: Deactivated) {
     let _ = ON_DEACTIVATE.set(f);
 }
 
+static BORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x2A3042);
+
+/// The popups' edge color (for popups set up from now on).
+pub fn set_border_color(c: (u8, u8, u8)) {
+    BORDER.store(
+        (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+pub fn border_color() -> (u8, u8, u8) {
+    let v = BORDER.load(std::sync::atomic::Ordering::SeqCst);
+    ((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Recolors the thin edge Windows draws around a popup.
+pub fn set_border(h: isize, border: (u8, u8, u8)) {
+    let colorref: u32 = border.0 as u32 | (border.1 as u32) << 8 | (border.2 as u32) << 16;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(h),
+            DWMWA_BORDER_COLOR,
+            &colorref as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// One-time setup: no taskbar/Alt+Tab entry, rounded corners with a subtle
 /// border (Windows 11), and click-away detection.
 pub fn prepare(h: isize, border: (u8, u8, u8)) {

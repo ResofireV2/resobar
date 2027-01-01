@@ -1,3 +1,4 @@
+import { Theme } from "theme.slint";
 import { MenuItem } from "common.slint";
 
 // Right-click menu, styled to match the bar.
@@ -29,13 +30,13 @@ export component MenuWin inherits Window {
                 height: item.kind == "separator" ? 9px : (item.kind == "header" ? 30px : 38px);
                 border-radius: 9px;
                 property <bool> clickable: item.kind == "item" || item.kind == "danger" || item.kind == "on" || item.kind == "off";
-                background: self.clickable && ta.has-hover ? #ffffff14 : transparent;
+                background: self.clickable && ta.has-hover ? Theme.wash.with-alpha(0.078) : transparent;
 
                 if item.kind == "separator": Rectangle {
                     height: 1px;
                     x: 6px;
                     width: parent.width - 12px;
-                    background: #ffffff1a;
+                    background: Theme.wash.with-alpha(0.102);
                 }
                 if item.kind != "separator": Text {
                     x: 12px;
@@ -43,7 +44,7 @@ export component MenuWin inherits Window {
                     text: item.label;
                     font-size: item.kind == "header" ? 12px : 14px;
                     font-weight: item.kind == "header" ? 600 : 400;
-                    color: item.kind == "header" ? #A4ADC2 : (item.kind == "danger" ? #FF9B8A : #E8ECF5);
+                    color: item.kind == "header" ? Theme.ink-soft : (item.kind == "danger" ? #FF9B8A : Theme.ink);
                     vertical-alignment: center;
                     overflow: elide;
                 }
