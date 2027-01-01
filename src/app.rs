@@ -1478,7 +1478,16 @@ impl App {
                     .unwrap_or("(not pinned)")
             );
         }
-        let _ = write!(out, "\nRESOURCES\n{}", shell::resource_report());
+        let _ = write!(
+            out,
+            "\nRESOURCES\nrenderer {}\n{}",
+            if GPU.load(Ordering::SeqCst) {
+                "gpu"
+            } else {
+                "software"
+            },
+            shell::resource_report()
+        );
         let _ = write!(out, "\nLAYOUT\n{}", shell::layout_report());
         let _ = write!(out, "\nTRAY\n{}", tray::report());
         let path = config::dir().join("diagnostics.log");
@@ -2386,8 +2395,18 @@ impl App {
         self.apply_style();
         self.refresh();
         self.fill_appearance();
-        // Blur needs the GPU renderer, picked at startup: start again with it.
-        if look.blur != "off" && !GPU.load(Ordering::SeqCst) {
+        self.match_renderer();
+    }
+
+    /// Blur needs the GPU renderer, and everything else runs lighter on the
+    /// software one. The renderer is picked at startup, so when the two
+    /// disagree Resobar starts again with the right one.
+    fn match_renderer(&self) {
+        let want_gpu = {
+            let c = &self.state.borrow().cfg;
+            c.renderer == "gpu" || c.blur != "off"
+        };
+        if want_gpu != GPU.load(Ordering::SeqCst) {
             RESTART.store(true, Ordering::SeqCst);
             let _ = slint::quit_event_loop();
         }
@@ -2642,10 +2661,7 @@ impl App {
                 a.change(|c| c.blur = level.into());
                 // Blur needs the GPU renderer, which is picked at startup:
                 // start again with it.
-                if level != "off" && !GPU.load(Ordering::SeqCst) {
-                    RESTART.store(true, Ordering::SeqCst);
-                    let _ = slint::quit_event_loop();
-                }
+                a.match_renderer();
             })
         });
         ui.on_toggle_auto_hide(|| with_app(|a| a.change(|c| c.auto_hide = !c.auto_hide)));
@@ -4421,7 +4437,11 @@ impl App {
         let gap = (6.0 * s) as i32;
         let cx = win.left + (x * s) as i32;
         let left = (cx - w / 2).min(mon.right - w - gap).max(mon.left + gap);
-        let above = win.top + (y * s) as i32 - th - gap;
+        let mut above = win.top + (y * s) as i32 - th - gap;
+        // Tooltips for things on the bar sit fully above the bar.
+        if owner == self.own.get() {
+            above = above.min(win.top - th - gap);
+        }
         // No room above: show it under the item instead.
         let top = if above < mon.top {
             win.top + (y * s) as i32 + (40.0 * s) as i32 + gap

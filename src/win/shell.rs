@@ -371,14 +371,17 @@ fn place_window() {
     }
     let Some((r, _)) = geometry(hwnd) else { return };
     unsafe {
+        // Only move and size it. Re-raising the bar on every move put it above
+        // things that belong on top of it: tooltips, the Snipping Tool's
+        // overlay. It's made always-on-top once, and full-screen apps lower it.
         let _ = SetWindowPos(
             hwnd,
-            Some(HWND_TOPMOST),
+            None,
             r.left,
             r.top,
             r.right - r.left,
             r.bottom - r.top,
-            SWP_NOACTIVATE,
+            SWP_NOACTIVATE | SWP_NOZORDER,
         );
     }
     shape_window(hwnd, r.right - r.left, r.bottom - r.top);
