@@ -369,7 +369,7 @@ export component Bar inherits Window {
     in property <bool> clock-date: true;
     in property <color> clock-color;
     in property <bool> has-clock-color;
-    // Top edge: "default" (a fine accent line) or "glow" (a bright line with
+    // Top edge: "none", "default" (a fine accent line) or "glow" (a bright line with
     // a soft band below it).
     in property <string> edge: "default";
     // Each app's tile filled with its own color (icons drawn white on it).
@@ -498,7 +498,7 @@ export component Bar inherits Window {
         height: 2px;
         background: root.accent;
     }
-    if root.edge != "glow": Rectangle {
+    if root.edge == "default": Rectangle {
         x: root.dock ? root.dock-radius : 0px;
         width: root.dock ? root.width - root.dock-radius * 2 : root.width;
         y: 0;

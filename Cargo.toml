@@ -1,6 +1,6 @@
 [package]
 name = "resobar"
-version = "0.20.2"
+version = "0.20.3"
 edition = "2021"
 description = "Resobar — a custom Windows taskbar replacement"
 
@@ -29,6 +29,7 @@ features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Media",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Networking_NetworkListManager",

@@ -25,10 +25,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, IsZoomed, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPI_SETWORKAREA, STYLESTRUCT,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    IsWindowVisible, IsZoomed, KillTimer, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST,
+    SPI_SETWORKAREA, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
 
@@ -687,11 +687,16 @@ unsafe extern "system" fn subclass_proc(
             dwHoverTime: 0,
         };
         let _ = unsafe { TrackMouseEvent(&mut t) };
+        let _ = unsafe { KillTimer(Some(hwnd), COARSE_TIMER) };
+        fine_timers(true);
         if let Some(f) = ON_HOVER.get().copied() {
             let _ = slint::invoke_from_event_loop(move || f(true));
         }
     }
     if msg == WM_MOUSELEAVE && HOVERING.swap(false, Ordering::SeqCst) {
+        // Keep the fine clock a little longer, for the animations that
+        // follow (icons settling, the bar sliding away).
+        let _ = unsafe { SetTimer(Some(hwnd), COARSE_TIMER, 1500, None) };
         if let Some(f) = ON_HOVER.get().copied() {
             let _ = slint::invoke_from_event_loop(move || f(false));
         }
@@ -739,6 +744,14 @@ unsafe extern "system" fn subclass_proc(
         keep_windows_taskbar_hidden();
         position_appbar();
     }
+    const WM_TIMER: u32 = 0x0113;
+    if msg == WM_TIMER && wparam.0 == COARSE_TIMER {
+        let _ = KillTimer(Some(hwnd), COARSE_TIMER);
+        if !HOVERING.load(Ordering::SeqCst) {
+            fine_timers(false);
+        }
+        return LRESULT(0);
+    }
     const WM_PAINT: u32 = 0x000F;
     if msg == WM_PAINT {
         // The bar draws itself here: time each frame for the diagnostics.
@@ -748,6 +761,32 @@ unsafe extern "system" fn subclass_proc(
         return r;
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+// ---------------------------------------------------------------------------
+// A fine system clock while the pointer is on the bar
+// ---------------------------------------------------------------------------
+
+/// The bar's timer for going back to Windows' normal clock after the pointer leaves.
+const COARSE_TIMER: usize = 0x5EB0;
+static FINE: AtomicBool = AtomicBool::new(false);
+
+/// Windows normally wakes a waiting program on a 15.6 ms clock, so the bar's
+/// frames came 30 to 80 ms apart and hover animations stuttered (a shown
+/// tooltip kept it fine, which is why gliding between tooltips was smooth).
+/// While the pointer is on the bar, ask for a 1 ms clock instead.
+pub fn fine_timers(on: bool) {
+    use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+    if FINE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    unsafe {
+        if on {
+            timeBeginPeriod(1);
+        } else {
+            timeEndPeriod(1);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

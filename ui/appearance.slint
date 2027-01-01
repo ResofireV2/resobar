@@ -19,7 +19,7 @@ export struct ThemeCard {
 
 component ThemePreview inherits Rectangle {
     in property <ThemeCard> theme;
-    property <[color]> app-colors: [#FF5D8F, #4EA8FF, #3DDC97, #B57BFF, #FF8C42];
+    property <[color]> app-colors: [#FF5D8F, #4EA8FF, #3DDC97, #B57BFF];
     border-radius: 10px;
     clip: true;
     background: @linear-gradient(160deg, #2B3A67 0%, #5B3A6E 60%, #C26B6B 100%);
@@ -28,7 +28,7 @@ component ThemePreview inherits Rectangle {
     Rectangle { x: parent.width - 80px; y: 6px; width: 70px; height: 70px; border-radius: 35px; background: #6FD6C499; }
 
     property <length> bar-h: 30px;
-    property <length> bar-w: root.theme.dock ? 160px : root.width;
+    property <length> bar-w: root.theme.dock ? Math.min(160px, root.width - 16px) : root.width;
     bar := Rectangle {
         x: (root.width - root.bar-w) / 2;
         y: root.height - root.bar-h - (root.theme.dock ? 8px : 0px);
@@ -118,6 +118,11 @@ export component Appearance inherits Window {
     // Themes tab
     in property <[ThemeCard]> themes;
     callback pick-theme(int);
+    // On a theme (not My look): it can be kept as My look.
+    in property <bool> on-theme;
+    callback keep-as-mine();
+    in property <int> edge-index; // 0 line, 1 glow, 2 none
+    callback pick-edge(int);
     // Bar tab
     in property <int> bar-style-index; // 0 full-width bar, 1 floating dock
     in property <int> blur-index; // 0 off, 1 light, 2 strong
@@ -245,12 +250,12 @@ export component Appearance inherits Window {
                 if root.tab == 4: VerticalLayout {
                   alignment: start;
                   Rectangle {
-                    property <length> card-w: (self.width - 12px) / 2;
-                    property <length> card-h: 128px;
-                    height: Math.ceil(root.themes.length / 2) * (self.card-h + 12px);
+                    property <length> card-w: (self.width - 24px) / 3;
+                    property <length> card-h: 104px;
+                    height: Math.ceil(root.themes.length / 3) * (self.card-h + 12px) - 12px;
                     for t[i] in root.themes: Rectangle {
-                        x: Math.mod(i, 2) * (parent.card-w + 12px);
-                        y: Math.floor(i / 2) * (parent.card-h + 12px);
+                        x: Math.mod(i, 3) * (parent.card-w + 12px);
+                        y: Math.floor(i / 3) * (parent.card-h + 12px);
                         width: parent.card-w;
                         height: parent.card-h;
                         border-radius: 14px;
@@ -261,20 +266,38 @@ export component Appearance inherits Window {
                             x: 8px;
                             y: 8px;
                             width: parent.width - 16px;
-                            height: 84px;
+                            height: 64px;
                             theme: t;
                         }
                         Text {
                             x: 12px;
-                            y: 98px;
+                            y: 78px;
+                            width: parent.width - 20px;
+                            overflow: elide;
                             text: t.name;
-                            font-size: 14px;
+                            font-size: 13px;
                             font-weight: 600;
                             color: #E8ECF5;
                         }
                         tta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.pick-theme(i); }
+                        }
+                    }
+                  }
+                  if root.on-theme: Rectangle { height: 14px; }
+                  if root.on-theme: Rectangle {
+                    height: 40px;
+                    border-radius: 12px;
+                    background: kta.has-hover ? root.accent.with-alpha(0.22) : root.accent.with-alpha(0.12);
+                    border-width: 1px;
+                    border-color: root.accent.with-alpha(0.5);
+                    Text { text: "Keep as My look"; font-size: 13px; font-weight: 600; color: #E8ECF5; }
+                    kta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.keep-as-mine(); }
+                        changed has-hover => {
+                            root.tip("Save this look as My look", self.absolute-position.x + self.width / 2, self.absolute-position.y, self.has-hover);
                         }
                     }
                   }
@@ -570,6 +593,23 @@ export component Appearance inherits Window {
                                 Segment { horizontal-stretch: 1; label: "Off"; selected: root.blur-index == 0; accent: root.accent; clicked => { root.pick-blur(0); } }
                                 Segment { horizontal-stretch: 1; label: "Light"; selected: root.blur-index == 1; accent: root.accent; clicked => { root.pick-blur(1); } }
                                 Segment { horizontal-stretch: 1; label: "Strong"; selected: root.blur-index == 2; accent: root.accent; clicked => { root.pick-blur(2); } }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Top edge"; font-size: 13px; color: #A4ADC2; }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 12px;
+                            background: #ffffff0a;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; label: "Line"; selected: root.edge-index == 0; accent: root.accent; clicked => { root.pick-edge(0); } }
+                                Segment { horizontal-stretch: 1; label: "Glow"; selected: root.edge-index == 1; accent: root.accent; clicked => { root.pick-edge(1); } }
+                                Segment { horizontal-stretch: 1; label: "None"; selected: root.edge-index == 2; accent: root.accent; clicked => { root.pick-edge(2); } }
                             }
                         }
                     }

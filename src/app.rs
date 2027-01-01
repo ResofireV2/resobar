@@ -257,19 +257,7 @@ pub fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let mut cfg = Config::load_or_create(pins::import_windows_pins);
-    // Configs from before themes were tracked: if the look is a theme's, say so,
-    // so leaving it doesn't save that theme as "My look".
-    if cfg.theme.is_empty() {
-        let current = crate::themes::Look::from(&cfg);
-        if let Some(t) = crate::themes::builtins()
-            .into_iter()
-            .find(|t| t.look.same_basics(&current))
-        {
-            cfg.theme = t.name.to_string();
-            cfg.save();
-        }
-    }
+    let cfg = Config::load_or_create(pins::import_windows_pins);
 
     // Draw with the CPU by default. The bar and popups redraw rarely, and a GPU
     // renderer would hold a graphics context (tens of MB) for every window,
@@ -908,10 +896,9 @@ impl App {
         );
         self.bar.set_start_text(cfg.start_text.clone().into());
         self.bar.set_edge(
-            if cfg.edge == "glow" {
-                "glow"
-            } else {
-                "default"
+            match cfg.edge.as_str() {
+                "glow" | "none" => cfg.edge.as_str(),
+                _ => "default",
             }
             .into(),
         );
@@ -2554,7 +2541,8 @@ impl App {
         let Some((name, look)) = list.get(i).cloned() else {
             return;
         };
-        // Leaving your own look (not a theme you picked): keep it first.
+        // Leaving My look for a theme: keep it first. A theme you've edited is
+        // never saved over My look by switching; that takes "Keep as My look".
         let (own, current) = {
             let c = &self.state.borrow().cfg;
             (c.theme.is_empty(), crate::themes::Look::from(c))
@@ -2570,6 +2558,7 @@ impl App {
             } else {
                 name.clone()
             };
+            st.cfg.theme_edited = false;
             st.cfg.save();
             st.icons.clear();
             st.signature.clear();
@@ -2599,14 +2588,27 @@ impl App {
         }
     }
 
+    /// Makes the current look (a theme, maybe edited) your own: My look.
+    fn keep_as_mine(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            crate::themes::save_my_look(&crate::themes::Look::from(&st.cfg));
+            st.cfg.theme.clear();
+            st.cfg.theme_edited = false;
+            st.cfg.save();
+        }
+        self.fill_appearance();
+    }
+
     fn change(&self, f: impl FnOnce(&mut Config)) {
         {
             let mut st = self.state.borrow_mut();
             let before = crate::themes::Look::from(&st.cfg);
             f(&mut st.cfg);
-            // Changing the look by hand makes it your own again.
+            // Changing a theme by hand: it's still that theme, edited. Only
+            // "Keep as My look" turns it into your own look.
             if crate::themes::Look::from(&st.cfg) != before {
-                st.cfg.theme.clear();
+                mark_edited(&mut st.cfg);
             }
             st.cfg.save();
         }
@@ -2643,8 +2645,17 @@ impl App {
                 let bar =
                     config::color(&look.bar_color, slint::Color::from_rgb_u8(0x0E, 0x12, 0x1E));
                 let light = crate::themes::is_light(bar);
+                let on = if cfg.theme.is_empty() {
+                    name == "My look"
+                } else {
+                    *name == cfg.theme
+                };
                 ThemeCard {
-                    name: name.clone().into(),
+                    name: if on && cfg.theme_edited {
+                        format!("{name} (edited)").into()
+                    } else {
+                        name.clone().into()
+                    },
                     bar,
                     accent: config::color(
                         &look.accent,
@@ -2659,15 +2670,17 @@ impl App {
                     bare: look.shape == "none",
                     filled: look.tile_color == "app",
                     glass: look.blur != "off",
-                    selected: if cfg.theme.is_empty() {
-                        name == "My look"
-                    } else {
-                        *name == cfg.theme
-                    },
+                    selected: on,
                 }
             })
             .collect();
         ui.set_themes(ModelRc::new(VecModel::from(cards)));
+        ui.set_on_theme(!cfg.theme.is_empty());
+        ui.set_edge_index(match cfg.edge.as_str() {
+            "glow" => 1,
+            "none" => 2,
+            _ => 0,
+        });
         ui.set_bar_style_index(if cfg.bar_style == "dock" { 1 } else { 0 });
         ui.set_blur_index(match cfg.blur.as_str() {
             "light" => 1,
@@ -2766,7 +2779,7 @@ impl App {
                 {
                     let mut st = a.state.borrow_mut();
                     st.cfg.icon_size = v.clamp(32.0, 72.0);
-                    st.cfg.theme.clear();
+                    mark_edited(&mut st.cfg);
                 }
                 a.apply_style();
                 a.appearance.set_icon_size(a.state.borrow().cfg.icon_size);
@@ -2847,6 +2860,19 @@ impl App {
             })
         });
         ui.on_pick_theme(|i| with_app(|a| a.apply_theme(i as usize)));
+        ui.on_keep_as_mine(|| with_app(|a| a.keep_as_mine()));
+        ui.on_pick_edge(|i| {
+            with_app(|a| {
+                a.change(|c| {
+                    c.edge = match i {
+                        1 => "glow",
+                        2 => "none",
+                        _ => "default",
+                    }
+                    .into()
+                })
+            })
+        });
         ui.on_pick_bar_style(|i| {
             with_app(|a| a.change(|c| c.bar_style = if i == 1 { "dock" } else { "bar" }.into()))
         });
@@ -4005,6 +4031,14 @@ fn online_icon(cfg: &Config, name: &str, exe: &str, color: slint::Color) -> Opti
 }
 
 /// The theme gallery: your own look first (once saved), then the built-ins.
+/// The look was changed by hand. On a theme, that makes it an edited theme;
+/// on My look, it simply stays yours.
+fn mark_edited(cfg: &mut Config) {
+    if !cfg.theme.is_empty() {
+        cfg.theme_edited = true;
+    }
+}
+
 fn theme_list() -> Vec<(String, crate::themes::Look)> {
     let mut v = Vec::new();
     if let Some(mine) = crate::themes::my_look() {
@@ -4226,7 +4260,7 @@ impl App {
             // Picking an icon means wanting to see it.
             if choice != "none" && !choice.is_empty() && st.cfg.icon_style != "line" {
                 st.cfg.icon_style = "line".into();
-                st.cfg.theme.clear();
+                mark_edited(&mut st.cfg);
             }
             st.cfg.save();
             st.signature.clear();
