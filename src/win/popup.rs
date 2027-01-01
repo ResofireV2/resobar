@@ -34,6 +34,13 @@ pub fn set_deactivate_handler(f: Deactivated) {
     let _ = ON_DEACTIVATE.set(f);
 }
 
+/// Popups set up from now on get blur behind them (a glass theme).
+static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_glass(on: bool) {
+    GLASS.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
 static BORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x2A3042);
 
 /// The popups' edge color (for popups set up from now on).
@@ -88,6 +95,9 @@ pub fn prepare(h: isize, border: (u8, u8, u8)) {
             std::mem::size_of::<u32>() as u32,
         );
         let _ = SetWindowSubclass(w, Some(subclass_proc), 2, 0);
+        if GLASS.load(std::sync::atomic::Ordering::SeqCst) {
+            crate::win::shell::set_blur_on(h, true);
+        }
     }
 }
 

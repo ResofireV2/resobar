@@ -828,6 +828,21 @@ impl App {
         } else {
             lighten(bar_color, 0.035)
         };
+        // Glass themes (blur, on the GPU renderer): popups go see-through
+        // with the blur behind them, a touch more solid than the bar so text
+        // stays easy to read.
+        let glass = GPU.load(Ordering::SeqCst)
+            && matches!(cfg_blur(&self.state.borrow().cfg), "light" | "strong");
+        let popup_panel = if glass {
+            let a = if cfg_blur(&self.state.borrow().cfg) == "strong" {
+                0.62
+            } else {
+                0.78
+            };
+            panel.with_alpha(a)
+        } else {
+            panel
+        };
         let settings_panel = if light {
             slint::Color::from_rgb_u8(0x18, 0x1B, 0x22)
         } else {
@@ -857,27 +872,27 @@ impl App {
             .set_start_glyph(style::glyph(&cfg.start_icon, accent));
         self.bar.set_start_turn(style::start_turn(&cfg.start_icon));
         self.launcher.set_accent(accent);
-        self.launcher.set_panel(panel);
+        self.launcher.set_panel(popup_panel);
         self.launcher.set_shape(shape.clone());
         self.launcher.set_icon_tint(tint);
         self.all.set_accent(accent);
-        self.all.set_panel(panel);
+        self.all.set_panel(popup_panel);
         self.all.set_shape(shape);
         self.all.set_icon_tint(tint);
         self.menu.set_accent(accent);
-        self.menu.set_panel(panel);
+        self.menu.set_panel(popup_panel);
         self.appearance.set_accent(accent);
         self.appearance.set_panel(settings_panel);
         self.volume.set_accent(accent);
-        self.volume.set_panel(panel);
+        self.volume.set_panel(popup_panel);
         self.tray_popup.set_accent(accent);
-        self.tray_popup.set_panel(panel);
+        self.tray_popup.set_panel(popup_panel);
         self.media.set_accent(accent);
-        self.media.set_panel(panel);
+        self.media.set_panel(popup_panel);
         self.picker.set_accent(accent);
         self.picker.set_panel(settings_panel);
         self.winlist.set_accent(accent);
-        self.winlist.set_panel(panel);
+        self.winlist.set_panel(popup_panel);
         let line = line_color(cfg, accent);
         self.bar.set_line_color(line);
         self.bar.set_hover_effect(cfg.hover_effect.clone().into());
@@ -892,7 +907,7 @@ impl App {
 
         // The popups' text, hover and tooltip colors.
         let rgb = slint::Color::from_rgb_u8;
-        let (ink, ink2, soft, muted, wash, tip) = if light {
+        let (ink, ink2, soft, muted, wash, mut tip) = if light {
             (
                 rgb(0x26, 0x27, 0x2C),
                 rgb(0x3A, 0x3D, 0x45),
@@ -911,6 +926,9 @@ impl App {
                 lighten(bar_color, 0.08),
             )
         };
+        if glass {
+            tip = tip.with_alpha(0.8);
+        }
         let accent_ink = if crate::themes::is_light(accent) {
             rgb(0x1A, 0x12, 0x06)
         } else {
@@ -951,6 +969,8 @@ impl App {
             (0x2A, 0x30, 0x42)
         };
         popup::set_border_color(edge);
+        popup::set_glass(glass);
+        shell::set_blur_on(self.tip_hwnd.get(), glass);
         for h in [
             self.launcher_hwnd.get(),
             self.all_hwnd.get(),
@@ -962,6 +982,7 @@ impl App {
         ] {
             if h != 0 {
                 popup::set_border(h, edge);
+                shell::set_blur_on(h, glass);
             }
         }
     }
@@ -3897,6 +3918,10 @@ fn theme_list() -> Vec<(String, crate::themes::Look)> {
         v.push((t.name.to_string(), t.look));
     }
     v
+}
+
+fn cfg_blur(c: &Config) -> &str {
+    c.blur.as_str()
 }
 
 fn kind_name(k: audio::Kind) -> &'static str {

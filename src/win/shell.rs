@@ -816,8 +816,13 @@ struct CompositionData {
 /// Has Windows blur whatever is behind the bar (on) or not (off). Resobar
 /// draws its own tint on top, so the blur itself is left untinted.
 pub fn set_blur(on: bool) {
+    set_blur_on(BAR_HWND.load(Ordering::SeqCst), on);
+}
+
+/// The same blur behind any of Resobar's windows (the popups, in a glass theme).
+pub fn set_blur_on(h: isize, on: bool) {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    let hwnd = hwnd_from(BAR_HWND.load(Ordering::SeqCst));
+    let hwnd = hwnd_from(h);
     if hwnd.0.is_null() {
         return;
     }
