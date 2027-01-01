@@ -104,6 +104,34 @@ fn windows_taskbar() -> Option<HWND> {
     }
 }
 
+/// Sends an app-bar message to Explorer. Windows delivers these to the first
+/// "Shell_TrayWnd" window it finds, which is Resobar's own tray while it hosts
+/// icons, and their data can only be read by the process it was addressed
+/// to. Passed along from Resobar, Explorer couldn't read them and kept the
+/// bar's first size forever (and put the usable area back to it). So for the
+/// moment of the call, Explorer's taskbar goes first.
+unsafe fn appbar_msg(msg: u32, data: &mut APPBARDATA) -> usize {
+    let hosting = crate::win::tray::hosting();
+    if hosting {
+        if let Some(theirs) = windows_taskbar() {
+            let _ = SetWindowPos(
+                theirs,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    let r = SHAppBarMessage(msg, data);
+    if hosting {
+        crate::win::tray::keep_on_top();
+    }
+    r
+}
+
 fn abd(hwnd: HWND) -> APPBARDATA {
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -120,9 +148,9 @@ pub fn hide_windows_taskbar() -> u32 {
     };
     unsafe {
         let mut data = abd(tray);
-        let prev = SHAppBarMessage(ABM_GETSTATE, &mut data) as u32;
+        let prev = appbar_msg(ABM_GETSTATE, &mut data) as u32;
         data.lParam = LPARAM(ABS_AUTOHIDE as isize);
-        SHAppBarMessage(ABM_SETSTATE, &mut data);
+        appbar_msg(ABM_SETSTATE, &mut data);
         let _ = ShowWindow(tray, SW_HIDE);
         prev
     }
@@ -136,7 +164,7 @@ pub fn keep_windows_taskbar_hidden() {
             if IsWindowVisible(tray).as_bool() {
                 let mut data = abd(tray);
                 data.lParam = LPARAM(ABS_AUTOHIDE as isize);
-                SHAppBarMessage(ABM_SETSTATE, &mut data);
+                appbar_msg(ABM_SETSTATE, &mut data);
                 let _ = ShowWindow(tray, SW_HIDE);
             }
         }
@@ -149,7 +177,7 @@ pub fn restore_windows_taskbar(prev_state: u32) {
         unsafe {
             let mut data = abd(tray);
             data.lParam = LPARAM(prev_state as isize);
-            SHAppBarMessage(ABM_SETSTATE, &mut data);
+            appbar_msg(ABM_SETSTATE, &mut data);
             let _ = ShowWindow(tray, SW_SHOW);
             // Resobar keeps it out of the always-on-top group while running
             // (so apps find Resobar's tray first); put it back.
@@ -183,7 +211,7 @@ pub fn become_appbar(hwnd: HWND, height_logical: f32) {
 
         let mut data = abd(hwnd);
         data.uCallbackMessage = APPBAR_CALLBACK;
-        SHAppBarMessage(ABM_NEW, &mut data);
+        appbar_msg(ABM_NEW, &mut data);
 
         let _ = SetWindowSubclass(hwnd, Some(subclass_proc), 1, 0);
     }
@@ -429,10 +457,10 @@ pub fn position_appbar() {
             right: m.right,
             bottom: m.bottom,
         };
-        SHAppBarMessage(ABM_QUERYPOS, &mut data);
+        appbar_msg(ABM_QUERYPOS, &mut data);
         data.rc.top = reserve_top;
         data.rc.bottom = m.bottom;
-        SHAppBarMessage(ABM_SETPOS, &mut data);
+        appbar_msg(ABM_SETPOS, &mut data);
     }
     // Place the bar from our own numbers. The app-bar reply above can't be
     // trusted while Resobar hosts the tray: those requests then reach
@@ -601,7 +629,7 @@ pub fn release_appbar() {
     }
     unsafe {
         let mut data = abd(hwnd);
-        SHAppBarMessage(ABM_REMOVE, &mut data);
+        appbar_msg(ABM_REMOVE, &mut data);
     }
 }
 

@@ -63,10 +63,12 @@ component AppTile inherits Rectangle {
     property <bool> brighten: ta.has-hover && root.hover-effect != "none";
     // The tile's drawn size: a little bigger while Grow is on and hovered.
     property <float> grow-by: root.magnifying ? root.magnify-k : (root.grow ? 1.12 : 1.0);
-    animate grow-by { duration: 120ms; easing: ease-out; }
-    property <length> t: root.tile * root.grow-by;
+    animate grow-by { duration: 110ms; easing: ease-out; }
+    // Grown by whole pixels, the same on each side: the software renderer
+    // draws on whole pixels, and uneven growth jittered side to side.
+    property <length> t: root.tile + Math.round((root.grow-by - 1.0) * root.tile / 2px) * 2px;
     property <length> rest-y: root.dragging ? 0px : (root.lift ? 2px : 6px);
-    animate rest-y { duration: 150ms; easing: ease-out; }
+    animate rest-y { duration: 110ms; easing: ease-out; }
 
     width: tile;
     height: tile + 14px;
@@ -203,11 +205,13 @@ component StartButton inherits Rectangle {
     height: tile + 14px;
 
     property <float> grow-by: ta.has-hover && root.hover-effect == "grow" ? 1.12 : 1.0;
-    animate grow-by { duration: 150ms; easing: ease-out; }
-    property <length> t: root.tile * root.grow-by;
+    animate grow-by { duration: 110ms; easing: ease-out; }
+    // Grown by whole pixels, the same on each side: the software renderer
+    // draws on whole pixels, and uneven growth jittered side to side.
+    property <length> t: root.tile + Math.round((root.grow-by - 1.0) * root.tile / 2px) * 2px;
     property <length> rest-y: ta.has-hover && root.hover-effect == "lift" ? 2px
         : (root.shape == "none" && root.open ? 3px : 6px);
-    animate rest-y { duration: 150ms; easing: ease-out; }
+    animate rest-y { duration: 110ms; easing: ease-out; }
 
     // With no button drawn, hovering shows the same soft backdrop the app
     // icons get (and the launcher being open, an accent one).

@@ -171,6 +171,11 @@ pub fn stop() {
 }
 
 /// Explorer may push its tray window back in front of ours; this undoes that.
+/// True while Resobar's own tray window is up (apps' icons come to it).
+pub fn hosting() -> bool {
+    OUR_TRAY.load(Ordering::SeqCst) != 0
+}
+
 pub fn keep_on_top() {
     let ours = OUR_TRAY.load(Ordering::SeqCst);
     if ours != 0 {
