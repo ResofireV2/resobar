@@ -51,6 +51,17 @@ component AppTile inherits Rectangle {
     in property <string> hover-effect: "lift";
     // On a light bar: dark backdrops and indicators.
     in property <bool> light;
+    // Theme icon colors: every other icon in a second color, and the
+    // focused app's icon in its own color.
+    in property <int> index;
+    in property <color> alt-color;
+    in property <bool> has-alt-color;
+    in property <color> focus-color;
+    in property <bool> has-focus-color;
+    // Running-app indicator color and glow.
+    in property <color> indicator-color;
+    in property <bool> has-indicator-color;
+    in property <bool> indicator-glow;
     // Tile filled with the app's own color, icon in white.
     in property <bool> app-fill;
     property <bool> filled: root.app-fill && item.has-line-tint;
@@ -114,7 +125,10 @@ component AppTile inherits Rectangle {
                 viewbox-height: 24;
                 commands: item.line;
                 fill: transparent;
-                stroke: root.filled ? #FFFFFF : (item.has-line-tint ? item.line-tint : root.line-color);
+                stroke: root.filled ? #FFFFFF
+                    : (item.focused && root.has-focus-color ? root.focus-color
+                    : (item.has-line-tint ? item.line-tint
+                    : (root.has-alt-color && Math.mod(root.index, 2) == 1 ? root.alt-color : root.line-color)));
                 stroke-width: root.t * (root.bare ? 0.74 : 0.56) / 24 * 1.75;
                 stroke-line-cap: round;
                 stroke-line-join: round;
@@ -141,6 +155,14 @@ component AppTile inherits Rectangle {
         }
 
         // Running / focused indicator under the tile.
+        // A soft glow behind the indicator (theme option).
+        if root.indicator-glow && (item.focused || item.running): Rectangle {
+            y: Math.min(root.height - 3px, Math.max(root.tile + 8px, root.rest-y + (root.t + root.tile) / 2 + 1px)) - 2px;
+            height: 7px;
+            width: (item.focused ? 20px : 8px) + 8px;
+            border-radius: 3.5px;
+            background: (item.focused ? root.accent : (root.has-indicator-color ? root.indicator-color : #E8ECF5)).with-alpha(0.3);
+        }
         Rectangle {
             // Just under the tile, even while it's magnified.
             y: Math.min(root.height - 3px, Math.max(root.tile + 8px, root.rest-y + (root.t + root.tile) / 2 + 1px));
@@ -148,7 +170,8 @@ component AppTile inherits Rectangle {
             width: item.attention || item.focused ? 22px : (item.running ? 8px : 0px);
             x: (root.tile - self.width) / 2;
             border-radius: 1.5px;
-            background: item.attention ? root.attention-color : (item.focused ? root.accent : (root.light ? #26272Cb0 : #E8ECF5b0));
+            background: item.attention ? root.attention-color : (item.focused ? root.accent
+                : (root.has-indicator-color ? root.indicator-color : (root.light ? #26272Cb0 : #E8ECF5b0)));
             opacity: root.dragging ? 0 : 1;
             animate width { duration: 180ms; easing: ease-out; }
         }
@@ -199,6 +222,9 @@ component StartButton inherits Rectangle {
     callback tip(string, length, length, bool);
     in property <string> hover-effect: "lift";
     in property <bool> light;
+    // A word instead of the glyph (">_").
+    in property <string> start-text;
+    in property <string> mono-font: "Cascadia Mono";
     property <bool> hot: ta.has-hover && root.hover-effect != "none";
 
     width: tile;
@@ -233,7 +259,14 @@ component StartButton inherits Rectangle {
         edge: root.accent.with-alpha(root.hot || root.open ? 1.0 : 0.55);
         edge-width: 1.5px;
 
-        StartGlyph {
+        if root.start-text != "": Text {
+            text: root.start-text;
+            font-family: root.mono-font;
+            font-size: root.t * 0.38;
+            font-weight: 700;
+            color: root.accent;
+        }
+        if root.start-text == "": StartGlyph {
             glyph: root.glyph;
             size: root.t * (root.shape == "none" ? 0.8 : 0.62);
             transform-rotation: root.open ? root.turn * 1deg : 0deg;
@@ -314,11 +347,31 @@ export component Bar inherits Window {
     in property <color> attention-color: #FF8A4C;
     in property <color> accent: #F5A524;
     in property <color> bar-color: #0E121E;
-    // Text and tray icon color: light on dark bars, dark on light ones.
+    // Text and tray icon color: light on dark bars, dark on light ones, or
+    // one color a theme picks for all of it.
     in property <bool> light;
-    property <color> ink: root.light ? #26272C : #E8ECF5;
-    property <color> ink-soft: root.light ? #5A5D66 : #A4ADC2;
-    property <color> ink-tray: root.light ? #3A3D45 : #C9D1E3;
+    in property <color> ink-override;
+    in property <bool> has-ink-override;
+    property <color> ink: root.has-ink-override ? root.ink-override : (root.light ? #26272C : #E8ECF5);
+    property <color> ink-soft: root.has-ink-override ? root.ink-override.with-alpha(0.72) : (root.light ? #5A5D66 : #A4ADC2);
+    property <color> ink-tray: root.has-ink-override ? root.ink-override : (root.light ? #3A3D45 : #C9D1E3);
+    // Theme icon and indicator colors (see AppTile).
+    in property <color> alt-color;
+    in property <bool> has-alt-color;
+    in property <color> focus-color;
+    in property <bool> has-focus-color;
+    in property <color> indicator-color;
+    in property <bool> has-indicator-color;
+    in property <bool> indicator-glow;
+    // Start as text, and the clock's look.
+    in property <string> start-text;
+    in property <string> clock-font: "Segoe UI Variable Text";
+    in property <bool> clock-date: true;
+    in property <color> clock-color;
+    in property <bool> has-clock-color;
+    // Top edge: "default" (a fine accent line) or "glow" (a bright line with
+    // a soft band below it).
+    in property <string> edge: "default";
     // Each app's tile filled with its own color (icons drawn white on it).
     in property <bool> tile-app-color;
     // Text on the accent color (badges): dark on a light accent, white on a dark one.
@@ -431,7 +484,21 @@ export component Bar inherits Window {
     }
 
     // Thin accent glow along the top edge.
-    Rectangle {
+    if root.edge == "glow": Rectangle {
+        x: root.dock ? root.dock-radius : 0px;
+        width: root.dock ? root.width - root.dock-radius * 2 : root.width;
+        y: 0;
+        height: 12px;
+        background: @linear-gradient(180deg, root.accent.with-alpha(0.28) 0%, transparent 100%);
+    }
+    if root.edge == "glow": Rectangle {
+        x: root.dock ? root.dock-radius : 0px;
+        width: root.dock ? root.width - root.dock-radius * 2 : root.width;
+        y: 0;
+        height: 2px;
+        background: root.accent;
+    }
+    if root.edge != "glow": Rectangle {
         x: root.dock ? root.dock-radius : 0px;
         width: root.dock ? root.width - root.dock-radius * 2 : root.width;
         y: 0;
@@ -468,6 +535,9 @@ export component Bar inherits Window {
     if root.start-pos == 0: StartButton {
 
 
+        start-text: root.start-text;
+
+
         light: root.light;
         x: 14px;
         y: 0;
@@ -493,6 +563,9 @@ export component Bar inherits Window {
         if root.start-pos == 1: StartButton {
 
 
+            start-text: root.start-text;
+
+
             light: root.light;
             tile: root.tile;
             shape: root.shape;
@@ -509,6 +582,14 @@ export component Bar inherits Window {
             item: item;
             light: root.light;
             app-fill: root.tile-app-color;
+            index: i;
+            alt-color: root.alt-color;
+            has-alt-color: root.has-alt-color;
+            focus-color: root.focus-color;
+            has-focus-color: root.has-focus-color;
+            indicator-color: root.indicator-color;
+            has-indicator-color: root.has-indicator-color;
+            indicator-glow: root.indicator-glow;
             tile: root.tile;
             shape: root.shape;
             accent: root.accent;
@@ -554,6 +635,9 @@ export component Bar inherits Window {
         }
 
         if root.start-pos == 2: StartButton {
+
+
+            start-text: root.start-text;
 
 
             light: root.light;
@@ -774,13 +858,15 @@ export component Bar inherits Window {
                         spacing: 1px;
                         Text {
                             text: root.time-text;
-                            font-size: 14px;
+                            font-family: root.clock-font;
+                            font-size: root.clock-date ? 14px : 16px;
                             font-weight: 600;
-                            color: root.ink;
+                            color: root.has-clock-color ? root.clock-color : root.ink;
                             horizontal-alignment: right;
                         }
-                        Text {
+                        if root.clock-date: Text {
                             text: root.date-text;
+                            font-family: root.clock-font;
                             font-size: 12px;
                             color: root.ink-soft;
                             horizontal-alignment: right;

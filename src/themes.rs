@@ -24,6 +24,19 @@ pub struct Look {
     pub auto_hide: bool,
     pub magnify: bool,
     pub tile_color: String,
+    pub clock_24h: bool,
+    pub clock_seconds: bool,
+    pub clock_brackets: bool,
+    pub clock_date: bool,
+    pub clock_font: String,
+    pub clock_color: String,
+    pub ink: String,
+    pub indicator_color: String,
+    pub indicator_glow: bool,
+    pub line_color_alt: String,
+    pub line_color_focus: String,
+    pub start_text: String,
+    pub edge: String,
 }
 
 impl Default for Look {
@@ -49,6 +62,19 @@ impl From<&Config> for Look {
             auto_hide: c.auto_hide,
             magnify: c.magnify,
             tile_color: c.tile_color.clone(),
+            clock_24h: c.clock_24h,
+            clock_seconds: c.clock_seconds,
+            clock_brackets: c.clock_brackets,
+            clock_date: c.clock_date,
+            clock_font: c.clock_font.clone(),
+            clock_color: c.clock_color.clone(),
+            ink: c.ink.clone(),
+            indicator_color: c.indicator_color.clone(),
+            indicator_glow: c.indicator_glow,
+            line_color_alt: c.line_color_alt.clone(),
+            line_color_focus: c.line_color_focus.clone(),
+            start_text: c.start_text.clone(),
+            edge: c.edge.clone(),
         }
     }
 }
@@ -69,6 +95,19 @@ impl Look {
         c.auto_hide = self.auto_hide;
         c.magnify = self.magnify;
         c.tile_color = self.tile_color.clone();
+        c.clock_24h = self.clock_24h;
+        c.clock_seconds = self.clock_seconds;
+        c.clock_brackets = self.clock_brackets;
+        c.clock_date = self.clock_date;
+        c.clock_font = self.clock_font.clone();
+        c.clock_color = self.clock_color.clone();
+        c.ink = self.ink.clone();
+        c.indicator_color = self.indicator_color.clone();
+        c.indicator_glow = self.indicator_glow;
+        c.line_color_alt = self.line_color_alt.clone();
+        c.line_color_focus = self.line_color_focus.clone();
+        c.start_text = self.start_text.clone();
+        c.edge = self.edge.clone();
     }
 }
 
@@ -141,6 +180,77 @@ pub fn builtins() -> Vec<Theme> {
                 l.auto_hide = true;
                 l.magnify = true;
                 l.tile_color = "default".into();
+            }),
+        },
+        Theme {
+            name: "Overdrive",
+            look: look(|l| {
+                l.icon_size = 46.0;
+                l.shape = "hexagon".into();
+                l.icon_style = "line".into();
+                l.line_color = "#FF2E88".into();
+                l.line_color_alt = "#00E5FF".into();
+                l.start_icon = "bolt".into();
+                l.match_wallpaper = false;
+                l.accent = "#FF2E88".into();
+                l.bar_color = "#07070B".into();
+                l.hover_effect = "lift".into();
+                l.bar_style = "bar".into();
+                l.blur = "off".into();
+                l.magnify = false;
+                l.clock_font = "Cascadia Mono".into();
+                l.clock_24h = true;
+                l.clock_date = false;
+                l.clock_color = "#00E5FF".into();
+                l.indicator_color = "#00E5FF".into();
+                l.indicator_glow = true;
+                l.edge = "glow".into();
+            }),
+        },
+        Theme {
+            name: "Phosphor",
+            look: look(|l| {
+                l.icon_size = 38.0;
+                l.shape = "square".into();
+                l.icon_style = "line".into();
+                l.line_color = "#33FF66".into();
+                l.start_text = ">_".into();
+                l.match_wallpaper = false;
+                l.accent = "#33FF66".into();
+                l.bar_color = "#010402".into();
+                l.hover_effect = "highlight".into();
+                l.bar_style = "bar".into();
+                l.blur = "off".into();
+                l.magnify = false;
+                l.clock_font = "Cascadia Mono".into();
+                l.clock_24h = true;
+                l.clock_seconds = true;
+                l.clock_brackets = true;
+                l.clock_date = false;
+                l.ink = "#33FF66".into();
+                l.indicator_color = "#33FF66".into();
+            }),
+        },
+        Theme {
+            name: "Bayou",
+            look: look(|l| {
+                l.icon_size = 46.0;
+                l.shape = "leaf".into();
+                l.icon_style = "line".into();
+                l.line_color = "#9FD4A8".into();
+                l.line_color_focus = "#F2B84B".into();
+                l.start_icon = "orbit".into();
+                l.match_wallpaper = false;
+                l.accent = "#F2B84B".into();
+                l.bar_color = "#0F1C17".into();
+                l.hover_effect = "lift".into();
+                l.bar_style = "bar".into();
+                l.blur = "light".into();
+                l.magnify = false;
+                l.clock_font = "Georgia".into();
+                l.clock_color = "#F3E3B5".into();
+                l.indicator_color = "#F2B84B".into();
+                l.indicator_glow = true;
             }),
         },
     ]

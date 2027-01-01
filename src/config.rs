@@ -63,6 +63,26 @@ pub struct Config {
     pub magnify: bool,
     /// Tile color: default, or app (each tile filled with its app's color).
     pub tile_color: String,
+    /// Clock: show seconds, wrap in [brackets], show the date, font ("" for
+    /// the usual), and its color (hex, "" for the bar's text color).
+    pub clock_seconds: bool,
+    pub clock_brackets: bool,
+    pub clock_date: bool,
+    pub clock_font: String,
+    pub clock_color: String,
+    /// One color for all the bar's text and tray icons (hex), "" for automatic.
+    pub ink: String,
+    /// Running-app indicator color (hex, "" for the usual) and a soft glow.
+    pub indicator_color: String,
+    pub indicator_glow: bool,
+    /// Line icons: every other one in this color, and the focused app's in
+    /// this one (hex, "" for none).
+    pub line_color_alt: String,
+    pub line_color_focus: String,
+    /// A word in place of the Start glyph (">_"), "" for the glyph.
+    pub start_text: String,
+    /// The bar's top edge: default, or glow.
+    pub edge: String,
     /// Use a 24-hour clock.
     pub clock_24h: bool,
     /// The Windows key opens Resobar's launcher (false = Windows Start menu).
@@ -129,6 +149,18 @@ impl Default for Config {
             auto_hide: false,
             magnify: false,
             tile_color: "default".into(),
+            clock_seconds: false,
+            clock_brackets: false,
+            clock_date: true,
+            clock_font: String::new(),
+            clock_color: String::new(),
+            ink: String::new(),
+            indicator_color: String::new(),
+            indicator_glow: false,
+            line_color_alt: String::new(),
+            line_color_focus: String::new(),
+            start_text: String::new(),
+            edge: "default".into(),
             clock_24h: false,
             windows_key: true,
             system_tray: true,

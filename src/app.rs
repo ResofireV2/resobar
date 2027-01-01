@@ -863,6 +863,43 @@ impl App {
         self.bar.set_bar_color(bar_color);
         self.bar.set_light(crate::themes::is_light(bar_color));
         self.bar.set_tile_app_color(cfg.tile_color == "app");
+        // Theme touches: one text color, two-color icons, indicators, clock, Start.
+        let ink_override = opt_color(&cfg.ink);
+        self.bar.set_has_ink_override(ink_override.is_some());
+        self.bar.set_ink_override(ink_override.unwrap_or_default());
+        let alt = opt_color(&cfg.line_color_alt);
+        self.bar
+            .set_has_alt_color(alt.is_some() && cfg.icon_style == "line");
+        self.bar.set_alt_color(alt.unwrap_or_default());
+        let focus = opt_color(&cfg.line_color_focus);
+        self.bar
+            .set_has_focus_color(focus.is_some() && cfg.icon_style == "line");
+        self.bar.set_focus_color(focus.unwrap_or_default());
+        let ind = opt_color(&cfg.indicator_color);
+        self.bar.set_has_indicator_color(ind.is_some());
+        self.bar.set_indicator_color(ind.unwrap_or_default());
+        self.bar.set_indicator_glow(cfg.indicator_glow);
+        let clock_color = opt_color(&cfg.clock_color);
+        self.bar.set_has_clock_color(clock_color.is_some());
+        self.bar.set_clock_color(clock_color.unwrap_or_default());
+        self.bar.set_clock_date(cfg.clock_date);
+        self.bar.set_clock_font(
+            if cfg.clock_font.trim().is_empty() {
+                "Segoe UI Variable Text".to_string()
+            } else {
+                cfg.clock_font.clone()
+            }
+            .into(),
+        );
+        self.bar.set_start_text(cfg.start_text.clone().into());
+        self.bar.set_edge(
+            if cfg.edge == "glow" {
+                "glow"
+            } else {
+                "default"
+            }
+            .into(),
+        );
         self.bar.set_accent_ink(if crate::themes::is_light(accent) {
             slint::Color::from_rgb_u8(0x1A, 0x12, 0x06)
         } else {
@@ -907,7 +944,7 @@ impl App {
 
         // The popups' text, hover and tooltip colors.
         let rgb = slint::Color::from_rgb_u8;
-        let (ink, ink2, soft, muted, wash, mut tip) = if light {
+        let (mut ink, mut ink2, mut soft, mut muted, wash, mut tip) = if light {
             (
                 rgb(0x26, 0x27, 0x2C),
                 rgb(0x3A, 0x3D, 0x45),
@@ -926,6 +963,10 @@ impl App {
                 lighten(bar_color, 0.08),
             )
         };
+        // A theme's one text color carries into the popups too.
+        if let Some(c) = opt_color(&cfg.ink) {
+            (ink, ink2, soft, muted) = (c, c, c.with_alpha(0.75), c.with_alpha(0.55));
+        }
         if glass {
             tip = tip.with_alpha(0.8);
         }
@@ -1129,20 +1170,32 @@ impl App {
     /// Shows the time and sets the next update for the start of the next minute.
     fn tick_clock(&self) {
         let now = chrono::Local::now();
-        let fmt = if self.state.borrow().cfg.clock_24h {
-            "%H:%M"
-        } else {
-            "%-I:%M %p"
+        let (h24, secs, brackets) = {
+            let c = &self.state.borrow().cfg;
+            (c.clock_24h, c.clock_seconds, c.clock_brackets)
         };
-        self.bar.set_time_text(now.format(fmt).to_string().into());
+        let fmt = match (h24, secs) {
+            (true, false) => "%H:%M",
+            (true, true) => "%H:%M:%S",
+            (false, false) => "%-I:%M %p",
+            (false, true) => "%-I:%M:%S %p",
+        };
+        let time = now.format(fmt).to_string();
+        self.bar
+            .set_time_text(if brackets { format!("[{time}]") } else { time }.into());
         self.bar
             .set_long_date_text(now.format("%A, %B %-d, %Y").to_string().into());
         self.bar
             .set_date_text(now.format("%a, %b %-d").to_string().into());
         self.clock_minute.set(now.timestamp() / 60);
-        let into_minute =
-            now.timestamp_subsec_millis() as u64 + (now.timestamp() % 60) as u64 * 1000;
-        let wait = 60_000u64.saturating_sub(into_minute) + 30;
+        // Next update: the next second when seconds show, else the next minute.
+        let wait = if secs {
+            1_000u64.saturating_sub(now.timestamp_subsec_millis() as u64) + 10
+        } else {
+            let into_minute =
+                now.timestamp_subsec_millis() as u64 + (now.timestamp() % 60) as u64 * 1000;
+            60_000u64.saturating_sub(into_minute) + 30
+        };
         self.clock
             .start(TimerMode::SingleShot, Duration::from_millis(wait), || {
                 with_app(|a| a.tick_clock())
@@ -2496,6 +2549,7 @@ impl App {
         self.last_tone.set(None);
         shell::set_bar_height(bar_height(&self.state.borrow().cfg));
         self.apply_style();
+        self.tick_clock();
         self.refresh();
         self.fill_appearance();
         self.match_renderer();
@@ -3918,6 +3972,15 @@ fn theme_list() -> Vec<(String, crate::themes::Look)> {
         v.push((t.name.to_string(), t.look));
     }
     v
+}
+
+/// A color from a setting, or None when the setting is empty.
+fn opt_color(hex: &str) -> Option<slint::Color> {
+    if hex.trim().is_empty() {
+        return None;
+    }
+    let c = config::color(hex, slint::Color::from_argb_u8(0, 0, 0, 0));
+    (c.alpha() > 0).then_some(c)
 }
 
 fn cfg_blur(c: &Config) -> &str {
