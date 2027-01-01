@@ -183,6 +183,22 @@ pub fn place(h: isize, x: i32, y: i32, w: i32, height: i32) {
     }
 }
 
+/// Moves a window off screen without changing its size, so the next time it
+/// shows it doesn't have to be resized and laid out again.
+pub fn park(h: isize) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd(h),
+            Some(HWND_TOPMOST),
+            -32000,
+            -32000,
+            0,
+            0,
+            SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
+        );
+    }
+}
+
 thread_local! {
     static FOCUSED_AT: std::cell::Cell<Option<(isize, std::time::Instant)>> =
         const { std::cell::Cell::new(None) };

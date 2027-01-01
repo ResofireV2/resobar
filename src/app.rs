@@ -37,6 +37,8 @@ static PREV_STATE: AtomicU32 = AtomicU32::new(0);
 static TOOK_OVER: AtomicBool = AtomicBool::new(false);
 /// Drawing with the GPU (needed for see-through windows, so for blur).
 static GPU: AtomicBool = AtomicBool::new(false);
+/// Whether Windows agreed not to power-throttle Resobar (for the diagnostics).
+static UNTHROTTLED: AtomicBool = AtomicBool::new(false);
 /// Start Resobar again after it closes (switching renderer for blur).
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -275,6 +277,7 @@ pub fn main() {
     // Blur needs see-through windows, which only the GPU renderer draws.
     let gpu = cfg.renderer == "gpu" || cfg.blur != "off";
     GPU.store(gpu, Ordering::SeqCst);
+    UNTHROTTLED.store(shell::opt_out_of_power_throttling(), Ordering::SeqCst);
     let renderer = if gpu { "femtovg" } else { "software" };
     if slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -486,7 +489,7 @@ pub fn main() {
                         // so showing it never steals focus.
                         a.tip_hwnd.set(tip);
                         popup::prepare_tip(tip, (0x2A, 0x30, 0x42));
-                        popup::place(tip, -32000, -32000, 10, 10);
+                        popup::park(tip);
                         let _ = a.winlist.hide();
                         let _ = a.picker.hide();
                         let _ = a.appearance.hide();
@@ -1648,14 +1651,20 @@ impl App {
         }
         let _ = write!(
             out,
-            "\nRESOURCES\nrenderer {}\n{}",
+            "\nRESOURCES\nrenderer {}\npower throttling {}\n{}",
             if GPU.load(Ordering::SeqCst) {
                 "gpu"
             } else {
                 "software"
             },
+            if UNTHROTTLED.load(Ordering::SeqCst) {
+                "off"
+            } else {
+                "left to Windows"
+            },
             shell::resource_report()
         );
+        let _ = write!(out, "\nFRAMES AFTER HOVER\n{}", shell::frame_report());
         let _ = write!(out, "\nLAYOUT\n{}", shell::layout_report());
         let _ = write!(out, "\nTRAY\n{}", tray::report());
         let path = config::dir().join("diagnostics.log");
@@ -4353,6 +4362,9 @@ impl App {
 
     /// The pointer went onto or off app `i`'s icon.
     fn on_app_hover(&self, i: i32, on: bool) {
+        if on {
+            shell::mark_hover(self.tip_state());
+        }
         // Tooltip with the app's name, unless previews will show instead.
         if on {
             let (name, has_windows) = match self.state.borrow().entries.get(i as usize) {
@@ -4656,11 +4668,26 @@ impl App {
         self.tip_showing.set(true);
     }
 
+    /// Whether a tooltip is up (or gliding), for the frame diagnostics.
+    fn tip_state(&self) -> &'static str {
+        let gliding = self
+            .tip_hidden_at
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        if self.tip_showing.get() || gliding {
+            "tip shown"
+        } else if self.is_visible(Popup::Windows) {
+            "previews"
+        } else {
+            "tip waiting"
+        }
+    }
+
     fn hide_tip(&self) {
         self.tip_timer.stop();
         if self.tip_showing.replace(false) {
             self.tip_hidden_at.set(Some(std::time::Instant::now()));
-            popup::place(self.tip_hwnd.get(), -32000, -32000, 10, 10);
+            popup::park(self.tip_hwnd.get());
         }
     }
 }

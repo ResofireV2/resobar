@@ -739,7 +739,128 @@ unsafe extern "system" fn subclass_proc(
         keep_windows_taskbar_hidden();
         position_appbar();
     }
+    const WM_PAINT: u32 = 0x000F;
+    if msg == WM_PAINT {
+        // The bar draws itself here: time each frame for the diagnostics.
+        let t0 = std::time::Instant::now();
+        let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        note_frame(t0, t0.elapsed());
+        return r;
+    }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+// ---------------------------------------------------------------------------
+// Frame timing (diagnostics)
+// ---------------------------------------------------------------------------
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+thread_local! {
+    /// When each recent bar frame started, and how long it took to draw.
+    static FRAMES: RefCell<VecDeque<(Instant, Duration)>> =
+        RefCell::new(VecDeque::with_capacity(1024));
+    /// Recent moments the pointer moved onto an icon, and what was going on.
+    static MARKS: RefCell<VecDeque<(Instant, &'static str)>> =
+        RefCell::new(VecDeque::with_capacity(32));
+}
+
+fn note_frame(at: Instant, took: Duration) {
+    FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.len() == 1024 {
+            f.pop_front();
+        }
+        f.push_back((at, took));
+    });
+}
+
+/// Notes that the pointer just moved onto something on the bar.
+pub fn mark_hover(what: &'static str) {
+    MARKS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() == 24 {
+            m.pop_front();
+        }
+        m.push_back((Instant::now(), what));
+    });
+}
+
+/// How smoothly the bar drew after each recent hover, for the diagnostics.
+pub fn frame_report() -> String {
+    let frames: Vec<_> = FRAMES.with(|f| f.borrow().iter().copied().collect());
+    let marks: Vec<_> = MARKS.with(|m| m.borrow().iter().copied().collect());
+    let now = Instant::now();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let mut out = String::new();
+    for (i, &(at, what)) in marks.iter().enumerate() {
+        // Up to 200 ms, or until the next hover.
+        let mut end = at + Duration::from_millis(200);
+        if let Some(&(next, _)) = marks.get(i + 1) {
+            end = end.min(next);
+        }
+        let inside: Vec<_> = frames
+            .iter()
+            .filter(|(t, _)| *t >= at && *t < end)
+            .copied()
+            .collect();
+        let mut gap = Duration::ZERO;
+        let mut last = at;
+        for (t, _) in &inside {
+            gap = gap.max(*t - last);
+            last = *t;
+        }
+        gap = gap.max(end.min(now) - last);
+        let draw_max = inside.iter().map(|(_, d)| *d).max().unwrap_or_default();
+        let draw_avg = if inside.is_empty() {
+            Duration::ZERO
+        } else {
+            inside.iter().map(|(_, d)| *d).sum::<Duration>() / inside.len() as u32
+        };
+        out.push_str(&format!(
+            "{:>6.1} s ago  {:<12} window {:>3.0} ms  frames {:>3}  longest gap {:>5.1} ms  draw avg {:>4.1} max {:>5.1} ms\n",
+            (now - at).as_secs_f64(),
+            what,
+            ms(end - at),
+            inside.len(),
+            ms(gap),
+            ms(draw_avg),
+            ms(draw_max),
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("(no hovers yet)\n");
+    }
+    out
+}
+
+/// Asks Windows never to slow Resobar down to save power. The bar is part of
+/// the desktop, always on screen, and its animations stutter on a throttled
+/// (efficiency-mode) process. Returns whether Windows accepted.
+pub fn opt_out_of_power_throttling() -> bool {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE,
+    };
+    // Also keep the precise timers Windows may otherwise ignore for us.
+    const IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+        .is_ok()
+    }
 }
 
 /// Resobar's own memory and CPU use, for the diagnostics file.
